@@ -6215,7 +6215,7 @@ function apiHost() {
     createAgent: (cwd, prompt) => {
       let dir = false; try { dir = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
       if (!dir) throw new ApiError(400, `not an absolute path to a folder: ${cwd}`);
-      return createAgent(cwd, prompt || undefined);
+      return createAgent(cwd, prompt || undefined, undefined, false, undefined, true); // quiet: an integration's agent opens in the background, focus stays put
     },
     send: (id, text, intoDialog) => { const t = String(text).slice(0, 200000); chatDeliver(need(id), t, null, 0, () => markSessionSwitch(id, t), intoDialog); },
     keys: (id, data) => handleTermInput(need(id), String(data)),
