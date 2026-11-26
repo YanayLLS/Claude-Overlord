@@ -1622,6 +1622,7 @@ button:focus-visible { outline-offset:0; }
   <div id="confirm-overlay" onclick="confirmResolve(false)">
     <div class="confirm-modal" onclick="event.stopPropagation()">
       <div class="confirm-title" id="confirm-msg"></div>
+      <label id="confirm-check" style="display:none;align-items:center;gap:8px;margin:12px 0 0;cursor:pointer"><input type="checkbox" checked><span></span></label>
       <div class="confirm-actions">
         <button onclick="confirmResolve(false)">Cancel</button>
         <button class="btn-danger" id="confirm-ok" onclick="confirmResolve(true)"></button>
@@ -1932,10 +1933,9 @@ async function removeWorktree(path) {
     forgetProjects([path]);
     return;
   }
-  const ok = await showConfirm(`Remove worktree "${w.branch}"? Its agents will close and its folder will be deleted.`, 'Remove');
+  const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, 'Remove', 'Delete branch');
   if (!ok) return;
-  const delBranch = await showConfirm(`Also delete the branch "${w.branch}"?`, 'Delete branch');
-  send({ type: 'removeWorktree', path, deleteBranch: !!delBranch });
+  send({ type: 'removeWorktree', path, deleteBranch: !!ok.checked });
   forgetProjects([path]);
 }
 
@@ -2058,9 +2058,12 @@ function prFeature(name) { featureMembers(name).forEach(w => send({ type: 'creat
 async function removeFeature(name) {
   const m = featureMembers(name);
   if (!m.length) return;
-  // One click, no questions: open PR → deleted when it merges; else folder goes now, branch kept (its commits survive).
+  // One popup: open PR → deleted when it merges; the rest go now, branches too unless unticked.
   const plans = await removePlan(m.map(w => w.path));
-  m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: false }));
+  const now = m.filter(w => !plans[w.path]).length;
+  const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length ? ' Ones with an open PR wait for the merge.' : ''}`, 'Remove', now ? 'Delete branches' : '');
+  if (!ok) return;
+  m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: !!ok.checked }));
   forgetProjects(m.map(w => w.path));
 }
 
@@ -2733,9 +2736,14 @@ function submitPrompt() {
 
 // ── In-app confirm dialog ──
 let _confirmCb = null;
-function showConfirm(message, okLabel) {
+// check: optional label for a ticked-by-default checkbox; then resolves false, or { checked } on OK.
+function showConfirm(message, okLabel, check) {
   return new Promise((resolve) => {
-    _confirmCb = resolve;
+    const box = document.getElementById('confirm-check'), cb = box.querySelector('input');
+    box.style.display = check ? 'flex' : 'none';
+    cb.checked = true;
+    box.querySelector('span').textContent = check || '';
+    _confirmCb = check ? (v => resolve(v && { checked: cb.checked })) : resolve;
     document.getElementById('confirm-msg').textContent = message;
     document.getElementById('confirm-ok').textContent = okLabel || 'OK';
     const el = document.getElementById('confirm-overlay');
