@@ -1799,6 +1799,8 @@ function restoreOpenMenu() {
 }
 function persistProjects() { api.send({ type: 'saveProjects', dirs: [...knownProjects] }); }
 function addKnownProject(cwd) { if (cwd && !knownProjects.has(cwd)) { knownProjects.add(cwd); persistProjects(); } }
+// A removed worktree's folder must not linger as an empty project group.
+function forgetProjects(paths) { if (paths.filter(p => knownProjects.delete(p)).length) { persistProjects(); scheduleRender(); } }
 function removeProject(cwd) {
   const live = [...agents].filter(([, a]) => a.cwd === cwd && !a.archived);
   if (live.length && !confirm(`Remove project and close ${live.length} agent${live.length === 1 ? '' : 's'}?\n\n${cwd}`)) return;
@@ -1927,12 +1929,14 @@ async function removeWorktree(path) {
   if (plan) {
     if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, 'Close')) return;
     send({ type: 'removeWorktree', path, defer: plan });
+    forgetProjects([path]);
     return;
   }
   const ok = await showConfirm(`Remove worktree "${w.branch}"? Its agents will close and its folder will be deleted.`, 'Remove');
   if (!ok) return;
   const delBranch = await showConfirm(`Also delete the branch "${w.branch}"?`, 'Delete branch');
   send({ type: 'removeWorktree', path, deleteBranch: !!delBranch });
+  forgetProjects([path]);
 }
 
 // ── Features (a worktree spanning multiple repos, same branch name) ──
@@ -2062,6 +2066,7 @@ async function removeFeature(name) {
   if (!ok) return;
   const del = now.length ? await showConfirm(`Also delete the "${name}" branch in each repo${now.length < m.length ? ' without an open PR' : ''}?`, 'Delete branches') : false;
   m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: !!del }));
+  forgetProjects(m.map(w => w.path));
 }
 
 let _addRepoFeature = null; // feature name while the Add-repo dialog is open (routes browse result)
