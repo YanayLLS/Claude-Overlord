@@ -525,11 +525,23 @@ function syncRemoteControl() {
       const isOn = tail.lastIndexOf('Disconnectthissession') > tail.lastIndexOf('EnableRemoteControl');
       const keys = isOn === want ? '\x1b' : want ? '\r' : '\x1b[A\x1b[A';
       try { t.write(keys); if (keys.startsWith('\x1b[A')) setTimeout(() => { try { t.write('\r'); } catch {} }, 400); } catch {}
-      setTimeout(() => { a.rc = want; a._rcSyncing = false; }, 1000);
+      setTimeout(() => { a.rc = want; a.rcTitle = undefined; a._rcSyncing = false; }, 1000); // a new remote session: syncRemoteTitle names it
     }, 1500);
   }
 }
-setInterval(syncRemoteControl, 5000);
+// The remote session (Claude app / claude.ai/code) keeps the CLI's own name: "<host>-adj-noun"
+// when Remote Control was switched on mid-chat, or the first prompt. Only /rename retitles it,
+// so type /rename <Overlord's title> into an idle agent whenever the two differ. The CLI then
+// writes a custom-title equal to the ai-title, which readSessionTitle doesn't count as custom.
+function syncRemoteTitle() {
+  for (const [id, a] of agents) {
+    const t = terminals.get(id);
+    const title = String(a.title || '').replace(/[\r\n]/g, ' ').trim();
+    if (!t || !a.rc || !title || a.rcTitle === title || a._rcSyncing || !a.claudeReady || !a.isWaiting || a.permSent || a.ptyPerm || a.crashed || inputBuffers.get(id)) continue;
+    try { t.write(`/rename ${title}\r`); a.rcTitle = title; } catch {}
+  }
+}
+setInterval(() => { syncRemoteControl(); syncRemoteTitle(); }, 5000);
 const agents = new Map();
 const terminals = new Map();
 // The size the renderer last asked for, per agent. A respawned pty (resume, crash
@@ -1513,7 +1525,7 @@ function saveState() {
     let jsonlSize = 0;
     try { jsonlSize = fs.statSync(a.jsonlFile).size; } catch {}
     const termProc = terminals.get(id);
-    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
+    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
   }
   const state = { agents: agentEntries, settings };
   try {
@@ -1634,7 +1646,7 @@ function restoreAgents(state) {
       toolIds: new Set(), toolStatuses: new Map(), toolNames: new Map(),
       subToolIds: new Map(), subToolNames: new Map(),
       isWaiting: true, permSent: false, hadTools: false, turnTools: 0, claudeReady: false,
-      lastText: lastText || '', lastPrompt: lastPrompt || '', title: title || '', aiTitle: entry.aiTitle || '', customName: customName || false,
+      lastText: lastText || '', lastPrompt: lastPrompt || '', title: title || '', aiTitle: entry.aiTitle || '', rcTitle: entry.rcTitle, customName: customName || false,
       promptHistory: entry.promptHistory || [], chatHides: Array.isArray(entry.chatHides) ? entry.chatHides : [], titlePending: false, createdAt: createdAt || Date.now(),
       crashCount: 0, cronCount: entry.cronCount || 0, compacting: false, orphanAlive: false, agentName: agentName, spinnerText: '',
       archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null,
@@ -1971,6 +1983,7 @@ function doSpawnTerminal(id, attached) {
   const skip = settings.bypassPermissions ? ' --dangerously-skip-permissions' : '';
   const useResume = hasJsonl && !a._resumeFailed;
   const feat = featureAgentArgs(a.cwd);
+  if (useResume && !attached) a.rcTitle = a.title; // the launch flag names the remote session (syncRemoteTitle)
   const claudeCmd = (useResume ? `${claudeBin(a.title)} --resume ${a.sessionId}${skip}` : `${claudeBin()} --session-id ${a.sessionId}${skip}`) + feat.flags + agentClaudeFlags(id, { cwd: a.cwd });
   const sh = agentShell();
   // /c, not /k: /k left cmd.exe alive after Claude died, so the pty never exited and
@@ -2416,6 +2429,8 @@ function parseLine(id, line) {
     // agents that rename themselves append the same line — so this is the one
     // source that covers both, and it's what /resume displays.
     if (r.type === 'custom-title' && r.customTitle) {
+      a.rcTitle = r.customTitle; // the CLI renamed itself (or was renamed from the phone): the remote already shows it
+      if (r.customTitle === a.aiTitle) return; // Overlord's own /rename to the ai-title (syncRemoteTitle): not a custom name
       if (r.customTitle !== a.title) {
         a.title = r.customTitle;
         a.customName = true;
@@ -2668,7 +2683,7 @@ function readSessionTitle(file) {
         else if (r.type === 'ai-title' && r.aiTitle) ai = r.aiTitle;
       } catch {}
     }
-    return { custom, ai };
+    return { custom: custom === ai ? '' : custom, ai }; // custom === ai: Overlord's own /rename (syncRemoteTitle)
   };
   // Claude re-writes the names near the end on every resume/turn — the tail almost always
   // has them, so a 100 MB transcript isn't read in full just to name the card.
@@ -5404,7 +5419,7 @@ function handleIpc(msg) {
     case 'closeAgent': closeAgent(msg.id); break;
     case 'archiveAgent': archiveAgent(msg.id); break;
     case 'unarchiveAgent': unarchiveAgent(msg.id); break;
-    case 'renameAgent': { const a = agents.get(msg.id); const t = terminals.get(msg.id); if (a) { a.title = msg.name; a.customName = true; send({ type: 'title', id: msg.id, text: msg.name, customName: true }); saveState(); if (t && !msg.quiet) t.write(`/rename ${msg.name}\r`); } break; } // quiet: Overlord-side name only, no /rename typed into the terminal
+    case 'renameAgent': { const a = agents.get(msg.id); const t = terminals.get(msg.id); if (a) { a.title = msg.name; a.customName = true; send({ type: 'title', id: msg.id, text: msg.name, customName: true }); saveState(); if (t && !msg.quiet) { t.write(`/rename ${msg.name}\r`); a.rcTitle = msg.name; } } break; } // quiet: Overlord-side name only, no /rename typed into the terminal
     case 'clearCustomName': { const a = agents.get(msg.id); if (a) { a.customName = false; a.title = a.aiTitle || ''; send({ type: 'title', id: msg.id, text: a.title, customName: false }); saveState(); } break; }
     // Resume the SAME session after a crash — spawnTerminal re-attaches with
     // `claude --resume <sessionId>`, keeping the conversation. restartAgent (below)
