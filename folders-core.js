@@ -7,6 +7,13 @@ function newFolder(list, name) {
   return { list: [...(list || []), { id, name, agents: [] }], id };
 }
 
+// The folder called `name` (case/space-insensitive), made when missing (never there, or deleted).
+function folderNamed(list, name) {
+  const key = String(name).trim().toLowerCase();
+  const f = (list || []).find(x => x.name.trim().toLowerCase() === key);
+  return f ? { list, id: f.id } : newFolder(list, String(name).trim());
+}
+
 function folderOf(list, agentName) {
   return (list || []).find(f => f.agents.includes(agentName)) || null;
 }
@@ -56,5 +63,5 @@ function splitByFolder(list, rows, keyOf = a => a.agentName) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { newFolder, folderOf, setFolder, renameFolder, removeFolder, moveFolder, splitByFolder };
+  module.exports = { folderNamed, newFolder, folderOf, setFolder, renameFolder, removeFolder, moveFolder, splitByFolder };
 }

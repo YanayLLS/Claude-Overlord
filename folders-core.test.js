@@ -1,6 +1,6 @@
 // Self-check for folders-core. Run: node folders-core.test.js
 const assert = require('assert');
-const { newFolder, folderOf, setFolder, renameFolder, removeFolder, moveFolder, splitByFolder } = require('./folders-core');
+const { newFolder, folderOf, setFolder, renameFolder, removeFolder, moveFolder, splitByFolder, folderNamed } = require('./folders-core');
 
 let { list, id: a } = newFolder([], 'Bugs');
 const r = newFolder(list, 'Stories'); list = r.list; const b = r.id;
@@ -36,3 +36,7 @@ list = removeFolder(list, a);
 assert.strictEqual(folderOf(list, 'y'), null);
 assert.deepStrictEqual(splitByFolder(undefined, rows).loose.length, 3);
 console.log('folders-core ok');
+
+// folderNamed: finds a folder by name (case/space-insensitive) or makes it
+{ const r1 = folderNamed([], "Bug fixes"); assert.strictEqual(r1.list.length, 1); const r2 = folderNamed(r1.list, " bug FIXES "); assert.strictEqual(r2.id, r1.id); assert.strictEqual(r2.list, r1.list); const r3 = folderNamed(r1.list, "Artifacts"); assert.deepStrictEqual(r3.list.map(f => f.name), ["Bug fixes", "Artifacts"]); }
+console.log("folderNamed ok");

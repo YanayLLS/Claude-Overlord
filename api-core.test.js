@@ -15,7 +15,7 @@ function fakeHost(over = {}) {
     getAgentRaw: (id) => (agents.has(id) ? { fullText: 'full ' + id } : null),
     listAgents: () => [...agents.values()],
     getAgent: (id) => agents.get(id) || null,
-    createAgent: (cwd, prompt, title) => { calls.push(['create', cwd, prompt, title]); return 7; },
+    createAgent: (cwd, prompt, title, folder) => { calls.push(['create', cwd, prompt, title, ...(folder ? [folder] : [])]); return 7; },
     send: (id, text, intoDialog) => calls.push(['send', id, text, intoDialog]),
     keys: (id, data) => calls.push(['keys', id, data]),
     interrupt: (id) => calls.push(['interrupt', id]),
@@ -55,6 +55,12 @@ test('renderer messages map to public events; terminal bytes do not', () => {
 test('a repo joining a feature mid-task is a public event', () => {
   assert.deepStrictEqual(toEvent({ type: 'featureRepoAdded', id: 4, feature: 'Model update', repo: 'C:/Work/back-office', path: 'C:/wt/back-office/Model-update', branch: 'Model-update' }),
     { type: 'feature.repo_added', agentId: 4, feature: 'Model update', repo: 'C:/Work/back-office', path: 'C:/wt/back-office/Model-update', branch: 'Model-update' });
+});
+
+test('agent_create passes an optional folder name through, trimmed', async () => {
+  const host = fakeHost(); const api = createApi(host);
+  await api.call('agent_create', { cwd: 'C:/Work', title: 'Fix', folder: ' Bug fixes ' });
+  assert.deepStrictEqual(host.calls, [['create', 'C:/Work', '', 'Fix', 'Bug fixes']]);
 });
 
 test('agent_create passes an optional title through, trimmed', async () => {
