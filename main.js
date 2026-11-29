@@ -1688,14 +1688,14 @@ function restoreAgents(state) {
     // wait on _restoreSweep so the sweep can never kill a freshly spawned claude.
     // Agents whose Claude is still running in the pty host (app restart) get
     // reattached, not swept: killing them is exactly what the host exists to avoid.
-    const live = new Set((await _ptyHostReady) ? (await ptyHost.list()).map(p => p.key) : []);
+    const live = new Set((await _ptyHostReady) ? (await ptyHost.list().catch(() => [])).map(p => p.key) : []);
     const survivors = agentEntries.filter(({ entry }) => entry.ptyKey && live.has(entry.ptyKey));
     const fresh = agentEntries.filter(x => !survivors.includes(x));
     const paneKeys = termPaneKeys(STATE_DIR); // the Terminals pane's dev servers are not orphans
     for (const key of live) if (!paneKeys.has(key) && !survivors.some(({ entry }) => entry.ptyKey === key)) ptyHost.kill(key); // a spare or closed agent nobody will reattach
     const startTimes = await processStartTimes(survivors.map(({ entry }) => entry.pid));
     for (const { id, entry } of survivors) {
-      const proc = await ptyHost.attach(entry.ptyKey);
+      const proc = await ptyHost.attach(entry.ptyKey).catch(() => null);
       const ag = agents.get(id);
       if (!proc || !ag) continue;
       // Its servers came through the restart with it; the first probe drops any that did not.

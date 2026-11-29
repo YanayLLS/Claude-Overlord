@@ -24,10 +24,18 @@ function createPtyClient({ pipePath, launchHost, hostVersion = HOST_VERSION }) {
   const waiting = new Map(); // reply type -> [resolve]
 
   const out = (msg) => { if (sock && !sock.destroyed) sock.write(JSON.stringify(msg) + '\n'); };
-  const request = (msg, type) => new Promise((resolve) => {
-    (waiting.get(type) || waiting.set(type, []).get(type)).push(resolve);
+  // A host that dies (or never answers) fails the call: an unanswered hello/list once hung startup's
+  // sweep forever, and every existing agent sat at "[Connecting…]".
+  const request = (msg, type, ms = 5000) => new Promise((resolve, reject) => {
+    const q = waiting.get(type) || waiting.set(type, []).get(type);
+    const w = (m) => { clearTimeout(timer); resolve(m); };
+    w.fail = (e) => { clearTimeout(timer); const i = q.indexOf(w); if (i >= 0) q.splice(i, 1); reject(e); };
+    const timer = setTimeout(() => w.fail(new Error(`pty host did not answer ${msg.t}`)), ms);
+    q.push(w);
+    if (!sock || sock.destroyed) return w.fail(new Error('pty host not connected'));
     out(msg);
   });
+  const failWaiting = () => { for (const q of waiting.values()) for (const w of [...q]) w.fail(new Error('pty host closed')); };
 
   function proxy(key, pid = 0) {
     const dataCbs = [], exitCbs = [];
@@ -85,9 +93,9 @@ function createPtyClient({ pipePath, launchHost, hostVersion = HOST_VERSION }) {
       }
     });
     // Host died: every pty in it died too. Report them as crashed so auto-resume kicks in.
-    s.on('close', () => { if (sock === s) sock = null; for (const p of [...procs.values()]) p._exited(1); });
+    s.on('close', () => { if (sock === s) { sock = null; failWaiting(); } for (const p of [...procs.values()]) p._exited(1); });
     s.on('error', () => {});
-    const hello = await request({ t: 'hello' }, 'hello');
+    const hello = await request({ t: 'hello' }, 'hello').catch((e) => { if (sock === s) sock = null; s.destroy(); throw e; });
     hostPid = hello.pid || null; // hosts from before v1.154.3 don't say
     // A host left over from an older build, with nothing running in it: replace it.
     // With live agents it stays — they're worth more than the upgrade — until upgradeIfEmpty() finds it empty.
