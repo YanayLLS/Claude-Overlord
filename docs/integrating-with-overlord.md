@@ -64,7 +64,7 @@ Over MCP, a failed call returns `isError: true` with the message as its text.
 | Features | `feature_from_worktree` (`path`, `name`): an existing worktree becomes a feature as-is, with its own port and dev server |
 | Repos | `repo_check` (`repo`): `node.ok` false means a worktree install there will likely fail; `need`, `have`, `source` say why |
 | PR watchlist | `pr_repos_list`, `pr_repos_add` / `pr_repos_remove` (`repos`: `owner/name` each); release repos are `locked` |
-| Auto-merge PRs | `pr_auto_merge` (`urls?`, `on?`): no `urls` arms all of your open PRs |
+| Auto-merge PRs | `pr_auto_merge` (`urls?`, `on?`, `always?`): no `urls` arms all of your open PRs; `always: true` keeps arming new ones |
 | Claude login | `account_list`, `account_switch` (`label`): switch the main login; agents on it move over when idle. `agent_account` (`agentId`, `label`): move one agent only |
 | PR actions | `pr_list` (`mine?`), `pr_merge` / `pr_approve` / `pr_fix` (`pr`: url or `owner/repo#N`), `pr_hide` (`pr`, `how`: archive / mute / snooze, `undo?`, `hours?`); a refusal is 409 with the reason |
 | Releases | `release_pause` (`on`, `until?`, `note?`): pause prod releases for the team (approvers only); `release.paused` fires when a pause starts or ends |

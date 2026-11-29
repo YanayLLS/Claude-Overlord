@@ -809,6 +809,11 @@ body:not(.world-on) #world-raids { display: none; } /* raids are part of the Wor
 #pr-dropdown .pr-am svg { flex: none; }
 #pr-dropdown .pr-am.pr-am-all { width: auto; margin-right: 4px; }
 #pr-dropdown .pr-am-all em { font-style: normal; font-weight: 500; opacity: .7; }
+#pr-dropdown .pr-am-always { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 4px; margin-right: 4px; border-radius: var(--r-sm);
+  color: #89b4fa; font-weight: 600; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(137,180,250,.45); }
+#pr-dropdown .pr-am-always:has(input:checked) { background: rgba(137,180,250,.16); box-shadow: inset 0 0 0 1px #89b4fa; }
+#pr-dropdown .pr-am-always input { margin: 0; accent-color: #89b4fa; cursor: pointer; }
+#pr-dropdown .pr-am-always svg { flex: none; width: 12px; height: 12px; }
 #pr-dropdown .pr-am :focus-visible, #pr-dropdown button.pr-am:focus-visible, #pr-dropdown .pr-am-ic:focus-visible { outline: 2px solid #89b4fa; outline-offset: 1px; }
 /* Undo: the bar drains over the 8s it stays */
 #pr-dropdown .pr-am.undo { overflow: hidden; box-shadow: inset 0 0 0 1px rgba(137,180,250,.35); }

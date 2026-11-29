@@ -106,7 +106,7 @@ const TOOLS = [
   ['pr_repos_list', 'The PR watchlist: GitHub repos whose open PRs the PRs panel shows. enabled: PR notifications on. locked: release repos the whole team watches; they can\'t be removed.', obj({})],
   ['pr_repos_add', 'Watch more repos for PRs (owner/name), as ticking them in the PR settings. Turns PR notifications on. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
   ['pr_repos_remove', 'Stop watching repos for PRs. A release repo (locked) is refused. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
-  ['pr_auto_merge', 'Fix & merge PRs, as the PRs panel\'s Auto-merge: Overlord keeps each one green and merges it. No urls: every open PR of yours that can be armed ("Auto-merge all"). on false cancels. Returns the urls changed.', obj({ urls: { type: 'array', items: { type: 'string' }, description: 'PR urls (https://github.com/owner/name/pull/N). Default: all of yours.' }, on: { type: 'boolean', description: 'Default true.' } })],
+  ['pr_auto_merge', 'Fix & merge PRs, as the PRs panel\'s Auto-merge: Overlord keeps each one green and merges it. No urls: every open PR of yours that can be armed ("Auto-merge all"). on false cancels. Returns the urls changed.', obj({ urls: { type: 'array', items: { type: 'string' }, description: 'PR urls (https://github.com/owner/name/pull/N). Default: all of yours.' }, on: { type: 'boolean', description: 'Default true.' }, always: { type: 'boolean', description: 'The panel\'s "Always" tick: true keeps every PR of yours armed, new ones too; false unticks it.' } })],
   ['account_list', 'The Claude logins saved in Overlord (label, email) and which one is the main login every unpinned agent runs on.', obj({})],
   ['account_switch', 'Switch the main Claude login to a saved one, as the account menu does. Each agent on the main login restarts on it at its next idle moment, resuming its chat.', obj({ label: S('Saved login label (account_list).') }, ['label'])],
   ['agent_account', 'Run one agent on a saved Claude login, as its "Run as" menu does; the main login and other agents stay. The main login label unpins it. It restarts on it at once, resuming its chat.', obj({ ...AGENT, label: S('Saved login label (account_list).') }, ['agentId', 'label'])],
@@ -315,7 +315,8 @@ function createApi(host) {
     },
     pr_auto_merge: (x) => {
       if (x.urls !== undefined && (!Array.isArray(x.urls) || x.urls.some(u => !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(u)))) throw bad('urls must be GitHub PR urls');
-      return host.prAutoMerge({ urls: x.urls, on: x.on !== false });
+      if (x.always !== undefined && typeof x.always !== 'boolean') throw bad('always must be a boolean');
+      return host.prAutoMerge(x.always === undefined ? { urls: x.urls, on: x.on !== false } : { urls: x.urls, on: x.on !== false, always: x.always });
     },
     account_list: () => host.accountList(),
     account_switch: (x) => host.accountSwitch(x.label),

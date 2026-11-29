@@ -5625,6 +5625,7 @@ function applySettings(s) {
   catalogUi.setConfig(s); syncCatalogSettings(s);
   if ('prFire' in s) { prFire = s.prFire !== false; const c = document.getElementById('chk-pr-fire'); if (c) c.checked = prFire; applyPrHeat(); }
   if ('prShowAll' in s) prShowAll = !!s.prShowAll;
+  if ('prAutoMergeAlways' in s) prAutoAlways = !!s.prAutoMergeAlways;
   if (s.prSettings) {
     prSettings = s.prSettings;
     selectedRepos = new Set(prSettings.repos || []);
@@ -6711,7 +6712,8 @@ function prDropdownHead() {
   const scope = scopeIdle ? '' : `<span class="pr-scope">${seg('all', 'All', 'Every open PR')}${seg('dev', 'Into dev', 'Only PRs merging into dev')}${seg('norel', 'Hide releases', 'Hide PRs into alpha, staging, master, main and prod')}</span>`;
   const autoN = prAutoAllList().length;
   return `<div class="pr-dhead"><span>Pull requests</span>${who}${scope}<span class="pr-dhead-btns">`
-    + (autoN > 1 ? `<button class="pr-approve pr-am pr-am-all" title="Fix &amp; merge all ${autoN} of your PRs" onclick="event.stopPropagation();prAutoMergeAll()">${prSvg(PR_WATCH)}Auto-merge all<em>${autoN}</em></button>` : '')
+    + `<label class="pr-am-always" title="Fix &amp; merge every PR of yours, new ones too" onclick="event.stopPropagation()"><input type="checkbox"${prAutoAlways ? ' checked' : ''} onchange="setPrAutoAlways(this.checked)">${prSvg(PR_WATCH)}Always</label>`
+    + (!prAutoAlways && autoN > 1 ? `<button class="pr-approve pr-am pr-am-all" title="Fix &amp; merge all ${autoN} of your PRs" onclick="event.stopPropagation();prAutoMergeAll()">${prSvg(PR_WATCH)}Auto-merge all<em>${autoN}</em></button>` : '')
     + (prState.prs.some(p => p.archived) ? `<button class="pr-refresh" title="${prCollapsed.has('__archived_open__') ? 'Hide' : 'Show'} archived" style="opacity:${prCollapsed.has('__archived_open__') ? 1 : .45}" onclick="event.stopPropagation();togglePrRepo('__archived_open__')">📦</button>` : '')
     + (window.releasesUi && releasesUi.holdBranches().length ? `<button class="pr-refresh" title="Hold a branch: ask the team not to merge into it until your deploy is out" style="opacity:${prHoldForm ? 1 : .6}" onclick="event.stopPropagation();prHoldToggle()">${prPauseIc(13)}</button>` : '')
     + `<button class="pr-refresh" title="Refresh now" onclick="event.stopPropagation();refreshPrs(this)">↻</button>`
@@ -7223,6 +7225,14 @@ function setPrAutoMerge(url, on) {
 // Header "Auto-merge all": my visible PRs whose row offers Auto-merge (or Merge — arming lands those too)
 function prAutoAllList() {
   return prMenuList().filter(p => prInScope(p) && p.mine && !p.isDraft && !p.isCrossRepository && !p.autoMerge && !p.archived && !p.muted && !p.repoMuted && !p.snoozed);
+}
+// Header "Always" tick: main.js arms every PR of mine on each poll, new ones too
+var prAutoAlways = false;
+function setPrAutoAlways(on) {
+  prAutoAlways = on;
+  if (on) prAutoMergeAll(); // rows flip now, not on the next poll
+  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  api.send({ type: 'saveSettings', settings: { prAutoMergeAlways: on } });
 }
 function prAutoMergeAll() {
   const urls = prAutoAllList().map(p => p.url);

@@ -3066,6 +3066,11 @@ function applyPrFlags(prs) {
   const mutedRepos = new Set(settings.prMutedRepos || []);
   const archived = new Set(settings.prArchived || []);
   const auto = new Set(settings.prAutoMerge || []);
+  if (settings.prAutoMergeAlways) { // panel's "Always": every PR of mine gets armed, new ones too
+    const n = auto.size;
+    for (const p of prs) if (p.mine && !p.isDraft && !p.isCrossRepository && !archived.has(p.key)) auto.add(p.url);
+    if (auto.size !== n) settings.prAutoMerge = [...auto];
+  }
   const nowMs = Date.now();
   const snoozes = settings.prSnoozed || {};
   for (const k of Object.keys(snoozes)) if (snoozes[k] <= nowMs) delete snoozes[k]; // drop expired
@@ -5940,6 +5945,7 @@ function handleIpc(msg) {
       Object.assign(settings, msg.settings); saveState();
       if ('worldEnabled' in msg.settings) armClickupTimer();
       if ('remoteControl' in msg.settings) syncRemoteControl();
+      if (msg.settings.prAutoMergeAlways) pollPRs();
       if ('apiEnabled' in msg.settings) { if (settings.apiEnabled) startLocalApi(); else { stopLocalApi(); sendApiState(); } }
       if ('cpuSaving' in msg.settings) { if (!settings.cpuSaving) { for (const [id, a] of agents) if (a.sleeping) queuePrewarm(id); } else for (const a of agents.values()) a._idleSince = 0; } // off: everyone back up, staggered
       if ('terminalsInApp' in msg.settings && termPane) try { termPane.sync(); } catch {}
@@ -6367,7 +6373,13 @@ function apiHost() {
     repoCheck: (repo) => repoCheck(repo),
     agentToFeature: (id, name, dryRun) => { need(id); return (dryRun ? agentFeaturePlan(id).then(planSummary) : agentToFeature(id, name)).catch(e => { throw new ApiError(400, e.message); }); },
     featureFromWorktree: (p, name) => featureFromWorktree(p, name).catch(e => { throw new ApiError(400, e.message); }),
-    prAutoMerge: ({ urls, on }) => ({ urls: setPrAutoMerge(urls || prAutoMergeable((settings.prCache || {}).prs).map(p => p.url), on) }),
+    prAutoMerge: ({ urls, on, always }) => {
+      if (typeof always === 'boolean') { settings.prAutoMergeAlways = always; saveState(); send({ type: 'settings', settings: publicSettings() }); }
+      if (always === false && !urls) return { urls: [], always }; // just untick "Always"; armed PRs stay armed
+      const res = { urls: setPrAutoMerge(urls || prAutoMergeable((settings.prCache || {}).prs).map(p => p.url), on) };
+      if (typeof always === 'boolean') res.always = always;
+      return res;
+    },
     prList: (o) => prClaimsApi.list(o), prMerge: (pr) => prClaimsApi.merge(pr), prApprove: (pr) => prClaimsApi.approve(pr),
     releasePause: (on, until, note) => releases.agentApi.pause(on, until, note),
     prFix: (pr) => prClaimsApi.fix(pr), prHide: ({ pr, how, undo, hours }) => prClaimsApi.hide(pr, how, undo, hours),
