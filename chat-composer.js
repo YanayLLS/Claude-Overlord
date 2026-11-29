@@ -181,13 +181,23 @@
     if (!m || !a) return closeAt();
     const opening = !at || at.kind !== m.kind;
     at = { kind: m.kind, start: m.start, q: m.q, files: opening ? [] : at.files, sel: 0 };
-    if (m.kind === '@') api.send({ type: 'chatFiles', id: selectedId, cwd: a.cwd, q: m.q, seq: ++atSeq });
+    if (m.kind === '@') { if (opening) at.files = agentHits(m.q); api.send({ type: 'chatFiles', id: selectedId, cwd: a.cwd, q: m.q, seq: ++atSeq }); }
     // rescan each time the list opens, so a skill made since shows without a restart (cached list shows meanwhile)
     else { if (opening) api.send({ type: 'catalog', cwd: a.cwd }); at.files = slashMatches(a.cwd, m.q); drawAt(); }
   }
   function onFiles(msg) {
     if (!at || at.kind !== '@' || msg.seq !== atSeq || msg.id !== selectedId) return;
-    at.files = msg.files || []; at.sel = 0; drawAt();
+    at.files = agentHits(at.q).concat(msg.files || []); at.sel = 0; drawAt();
+  }
+  // Your other agents whose @name matches, listed above the files: picking one mentions it (shares its chat).
+  function agentHits(q) {
+    const lq = q.toLowerCase(), out = [];
+    for (const [id, a] of agents) {
+      const n = a.agentName; if (!n || a.archived || id === selectedId) continue;
+      const r = n.toLowerCase().startsWith(lq) ? 0 : n.toLowerCase().includes(lq) ? 1 : -1;
+      if (r >= 0) out.push([r, { agent: n, title: a.title || a.prompt || '' }]);
+    }
+    return out.sort((x, y) => x[0] - y[0] || x[1].agent.localeCompare(y[1].agent)).slice(0, 5).map(x => x[1]);
   }
   function onCatalog(msg) {
     catalog.set(msg.cwd, msg.items || []);
@@ -209,6 +219,7 @@
     const row = (f, k) => {
       if (at.kind === 'resume') return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>${mark(f.title)}</b><span>${fmtTimeAgo(f.mtime)} · ${size(f.size)}${at.q.split(/\s+/).some(w => w && f.id.includes(w.toLowerCase())) ? ' · ' + mark(f.id) : ''}</span></div>`;
       if (at.kind === '/') return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>/${mark(f.name)}</b><span class="d">${esc(f.desc || '')}</span></div>`;
+      if (f.agent) return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>@${mark(f.agent)}</b><span>${esc(String(f.title).slice(0, 80))}</span></div>`;
       const i = f.lastIndexOf('/'); return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>${mark(f.slice(i + 1))}</b><span>${i > 0 ? esc(f.slice(0, i)) : ''}</span></div>`;
     };
     l.innerHTML = at && at.files.length ? at.files.map(row).join('')
@@ -222,7 +233,7 @@
   function pickAt(k) {
     const t = box(), f = at && at.files[k]; if (!f) return closeAt();
     if (at.kind === 'resume') { sendText(selectedId, '/resume ' + f.id); t.value = ''; grow(t); return closeAt(); } // in turn with the agent's other sends, leftover box text erased first
-    const end = t.selectionStart, ins = at.kind === '/' ? f.insert : '@' + f + ' ';
+    const end = t.selectionStart, ins = at.kind === '/' ? f.insert : '@' + (f.agent || f) + ' ';
     t.value = t.value.slice(0, at.start) + ins + t.value.slice(end); t.selectionStart = t.selectionEnd = at.start + ins.length;
     closeAt(); grow(t); t.focus(); resumeCheck(t);
   }
