@@ -1153,7 +1153,7 @@ function extractSpinnerText(id, data) {
       let text = t.replace(/^.\s*/, '').trim();
       if (text && text.length > 1) {
         // Completion messages like "Sautéed for 36s" or "Cooked for 2m 44s" mean the turn is done — clear spinner
-        if (/\bfor\s+\d+[smh]/i.test(text)) {
+        if (timelineCore.spinnerDone(text)) {
           const a = agents.get(id);
           if (a) {
             if (a.spinnerText) { a.spinnerText = ''; send({ type: 'spinnerText', id, text: '' }); }

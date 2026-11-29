@@ -209,4 +209,8 @@ function isLiveLine(line) {
   try { const t = JSON.parse(line).type; return t === 'user' || t === 'assistant' || t === 'progress' || t === 'attachment'; } catch { return false; }
 }
 
-module.exports = { parseLineForTimeline, isLiveLine, isNarration, toolArgs, activeLines, branches, isPromptRec, freshUsage, watchedEnd };
+// A spinner line that ends the turn ("Cogitated for 3m 13s"): the verb itself is "<Verb> for <time>". A live line's
+// "(4s · ↓ 83 tokens · thought for 1s)" holds "for 1s" too, but inside its parens, so it is still working.
+const spinnerDone = (text) => /^[^(]*\bfor\s+\d+[smh]/i.test(text);
+
+module.exports = { spinnerDone, parseLineForTimeline, isLiveLine, isNarration, toolArgs, activeLines, branches, isPromptRec, freshUsage, watchedEnd };
