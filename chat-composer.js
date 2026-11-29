@@ -549,9 +549,11 @@
     const toks = ((atts.get(typeof agents === 'undefined' ? null : selectedId) || {}).links || []).map(l => l.tok).filter(k => v.includes(k));
     // Link names are drawn by this layer in link colour, so the box's own text goes see-through while there are any.
     t.classList.toggle('hl-txt', toks.length > 0); hl.classList.toggle('txt', toks.length > 0);
-    if (!/\[(Image|Pasted text|File) #\d+/.test(v) && !hasCmd && !toks.length) { if (hl.innerHTML) hl.innerHTML = ''; hl.hidden = true; return; }
+    // @Name of one of your agents: the same chip as in the sent message (chat-ui mentionChips), drawn behind the typed text
+    const e = esc(v), ment = v.includes('@') ? chatUi.mentionChips(e, (id, ag, hue, typed) => `<mark class="ment" style="--h:${hue}">${typed}</mark>`) : e;
+    if (!/\[(Image|Pasted text|File) #\d+/.test(v) && !hasCmd && !toks.length && ment === e) { if (hl.innerHTML) hl.innerHTML = ''; hl.hidden = true; return; }
     hl.hidden = false;
-    let h = esc(v).replace(/\[(?:Image #\d+|Pasted text #\d+[^\]]*|File #\d+[^\]]*)\]/g, m => `<mark>${m}</mark>`)
+    let h = ment.replace(/\[(?:Image #\d+|Pasted text #\d+[^\]]*|File #\d+[^\]]*)\]/g, m => `<mark>${m}</mark>`)
       .replace(cmd, (m, sp, c) => names.has(c.toLowerCase()) ? `${sp}<mark class="cmd">${c}</mark>` : m);
     for (const k of toks.sort((x, y) => y.length - x.length)) h = h.split(esc(k)).join(`<mark class="lnk">${esc(k)}</mark>`);
     hl.innerHTML = h + '\n';

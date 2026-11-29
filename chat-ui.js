@@ -98,7 +98,9 @@
   // @Name of one of your agents in your text: a chip; hover shows what it's on, a click opens it. (It no longer sends
   // the message to that agent: the agent it's typed to gets the mentioned one's context.)
   const MENT_ST = { active: 'Working', resuming: 'Working', settling: 'Done', waiting: 'Done', idle: 'Idle', question: 'Needs you', permission: 'Needs you' };
-  function mentionChips(html) {
+  // chip(id, agent, hue, typed) draws one; the composer's highlight layer (chat-composer.js) passes its own, which keeps the typed text.
+  const mentBtn = (id, a, hue) => '<button type="button" class="ment" style="--h:' + hue + '" data-goto-agent="' + id + '">@' + escH(a.agentName) + '</button>';
+  function mentionChips(html, chip = mentBtn) {
     const byName = new Map(); for (const [id, a] of agents) if (a.agentName && !a.archived) byName.set(a.agentName.toLowerCase(), [id, a]);
     return !byName.size ? html : html.replace(/(^|[^\w@&;])@([A-Za-z][A-Za-z0-9]*)(?![\w@])/g, (m, pre, n) => {
       const hit = byName.get(n.toLowerCase()); if (!hit) return m;
@@ -2362,6 +2364,6 @@
   // The CLI repainted under an open question card: redraw it next frame, not on a timer (clicks felt slow).
   let askTick = 0;
   const onTerm = (id) => { if (id === selectedId && !askTick && document.querySelector('#conversation .card.ask')) askTick = requestAnimationFrame(() => { askTick = 0; rerender(); }); };
-  window.chatUi = { onTerm, onAskInput, sending: (id) => (pending.get(id) || []).some(p => !p.held), onEscSent, dropPending: (id) => { const l = pending.get(id); if (l) l.pop(); }, doneToast, maybeDone, rewindStep, rewindPick: (k) => rewindPick(k), stop, askStep, askTab, askTo: (k) => askMove(k), askState: () => screenAsk(selectedId), linkLabel, onTask, onLinkTitle, onNextSuggest, linkWaiters, permToast, dropToast, syncInbox, toggleSplit, openFind, closeFind, jumpPrompt, onMsg, paint, onClick, syncJump, SPARK, keys, addPending: (id, text, imgs = [], held = false, match = '', pastes = [], restore = null) => { if (/^\/btw\s/.test(text || '') && !held) { btwAsk.set(id, { q: text.replace(/^\/btw\s+/, '').trim(), at: Date.now() }); return rerender(); } // its card, not a queued message (the agent isn't working on it)
+  window.chatUi = { mentionChips, onTerm, onAskInput, sending: (id) => (pending.get(id) || []).some(p => !p.held), onEscSent, dropPending: (id) => { const l = pending.get(id); if (l) l.pop(); }, doneToast, maybeDone, rewindStep, rewindPick: (k) => rewindPick(k), stop, askStep, askTab, askTo: (k) => askMove(k), askState: () => screenAsk(selectedId), linkLabel, onTask, onLinkTitle, onNextSuggest, linkWaiters, permToast, dropToast, syncInbox, toggleSplit, openFind, closeFind, jumpPrompt, onMsg, paint, onClick, syncJump, SPARK, keys, addPending: (id, text, imgs = [], held = false, match = '', pastes = [], restore = null) => { if (/^\/btw\s/.test(text || '') && !held) { btwAsk.set(id, { q: text.replace(/^\/btw\s+/, '').trim(), at: Date.now() }); return rerender(); } // its card, not a queued message (the agent isn't working on it)
       if (!pending.has(id)) pending.set(id, []); pending.get(id).push({ text, imgs, held, match, pastes, restore, at: Date.now() }); const cv = document.getElementById('conversation'); if (cv && cv.dataset.for === String(id)) cv._sent = true; /* to the top of the view once it shows there */ const ag = agents.get(id); if (ag) { ag._stopAt = 0; ag._reverted = 0; ag._sendAt = Date.now(); } }, releasePending: (id) => { const p = (pending.get(id) || []).find(x => x.held); if (p) { p.held = false; p.at = Date.now(); } }, onMdReady: (fn) => { rerender = fn; } };
 })();

@@ -732,6 +732,9 @@ body.world-mode #hdr-chat { display: none; }
 :root body #chat-hl.txt { color: var(--text); }
 :root body #chat-hl.txt mark { color: inherit; }
 :root body #chat-hl mark.lnk { background: none; box-shadow: none; border-radius: 0; color: var(--accent); }
+/* @Name of one of your agents while you type it: the sent message's chip (.msg.user .ment) as far as a layer behind the text can go (no padding or dot: the chip must stay the typed text's width) */
+:root body #chat-hl mark.ment { color: transparent; border-radius: 999px; padding: 1px 3px; margin: 0 -3px; background: linear-gradient(color-mix(in srgb, #cba6f7 22%, transparent), color-mix(in srgb, #89b4fa 18%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, #cba6f7 70%, transparent), 0 0 10px color-mix(in srgb, hsl(var(--h, 260) 75% 60%) 30%, transparent); }
+:root body #chat-hl.txt mark.ment { color: inherit; }
 /* Background shells and subagents: one pill above the reply box; its list pops up on hover, stays on click */
 :root body #chat-bg { position: absolute; left: 14px; bottom: calc(100% + 8px); z-index: 3; }
 :root body #chat-bg[hidden] { display: none; }
