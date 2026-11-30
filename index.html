@@ -1801,6 +1801,7 @@ function restoreOpenMenu() {
 function persistProjects() { api.send({ type: 'saveProjects', dirs: [...knownProjects] }); }
 function addKnownProject(cwd) { if (cwd && !knownProjects.has(cwd)) { knownProjects.add(cwd); persistProjects(); } }
 // A removed worktree's folder must not linger as an empty project group.
+// Call it BEFORE sending removeWorktree: main's settings echo would otherwise re-add the paths.
 function forgetProjects(paths) { if (paths.filter(p => knownProjects.delete(p)).length) { persistProjects(); scheduleRender(); } }
 function removeProject(cwd) {
   const live = [...agents].filter(([, a]) => a.cwd === cwd && !a.archived);
@@ -1929,14 +1930,14 @@ async function removeWorktree(path) {
   const plan = (await removePlan([path]))[path];
   if (plan) {
     if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, 'Close')) return;
-    send({ type: 'removeWorktree', path, defer: plan });
     forgetProjects([path]);
+    send({ type: 'removeWorktree', path, defer: plan });
     return;
   }
   const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, 'Remove', 'Delete branch');
   if (!ok) return;
-  send({ type: 'removeWorktree', path, deleteBranch: !!ok.checked });
   forgetProjects([path]);
+  send({ type: 'removeWorktree', path, deleteBranch: !!ok.checked });
 }
 
 // ── Features (a worktree spanning multiple repos, same branch name) ──
@@ -2063,8 +2064,8 @@ async function removeFeature(name) {
   const now = m.filter(w => !plans[w.path]).length;
   const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length ? ' Ones with an open PR wait for the merge.' : ''}`, 'Remove', now ? 'Delete branches' : '');
   if (!ok) return;
+  forgetProjects(m.map(w => w.path)); // first: removeWorktree's settings echo would carry the old list and re-add them
   m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: !!ok.checked }));
-  forgetProjects(m.map(w => w.path));
 }
 
 let _addRepoFeature = null; // feature name while the Add-repo dialog is open (routes browse result)
