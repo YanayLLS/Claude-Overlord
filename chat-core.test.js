@@ -264,6 +264,10 @@ test('screenChoice: the CLI\'s unnumbered dialogs (folder trust, /login) as a ti
   const login = ['─'.repeat(60), '  Login', '', '  · Opening browser to sign in…', '', '  Esc to cancel'];
   assert.deepStrictEqual(screenChoice(login), { title: 'Login', lines: ['Opening browser to sign in…'], options: [], focus: -1 });
   assert.strictEqual(screenChoice(['❯ 1. Yes', '  2. No', 'Esc to cancel']), null); // numbered: the question card's
+  // 2026-11-30: a Bash cd into a new folder mid-turn ("Adding a new directory … > No, exit / Yes, add it") showed a generic
+  // Allow / Always allow card whose number keys the unnumbered menu ignores.
+  const add = ['─'.repeat(60), ' Adding a new directory:', '', ' C:/Users/me/wt/web/x', '', " This session hasn't worked here before. Is this a directory you created or one you trust?", " Claude Code'll be able to read, edit, and execute files here.", '', ' Security guide', '', ' > No, exit', '   Yes, add it', '', ' Enter to confirm · Esc to cancel'];
+  assert.deepStrictEqual(screenChoice(add), { title: 'Add this directory?', lines: ['C:/Users/me/wt/web/x'], options: ['No, exit', 'Yes, add it'], focus: 0 });
   assert.strictEqual(screenChoice(['some reply', '─'.repeat(60), '❯ ', '─'.repeat(60), '  ? for shortcuts']), null); // the idle prompt box
 });
 

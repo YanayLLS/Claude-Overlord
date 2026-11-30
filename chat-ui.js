@@ -677,7 +677,7 @@
     if (ef) return `<div class="card perm choice effort"><div class="card-h">${ICON.shield}<span>Effort</span></div><div class="btns">${EFFORTS.map((n, k) => `<button type="button" data-effort="${k}" class="${k === ef.level ? 'primary' : ''}">${n}<kbd>${k + 1}</kbd></button>`).join('')}</div><div class="btns"><button type="button" data-effort-ultra>${ef.ultra ? ICON.check : ''}Ultracode ${ef.ultra ? 'on' : 'off'}<kbd>Tab</kbd></button><button type="button" class="dec" data-choice="-1">Cancel<kbd>Esc</kbd></button></div></div>`;
     if (sc.sections) return menuListHtml(sc);
     const yes = sc.options.findIndex(o => /^yes\b/i.test(o)), prim = yes >= 0 ? yes : 0;
-    const label = (o) => /trust this folder/i.test(o) ? 'Trust' : /^no,?\s*exit$/i.test(o) ? "Don't trust" : o;
+    const label = (o) => /trust this folder/i.test(o) ? 'Trust' : /^yes, add it$/i.test(o) ? 'Add' : /^no,?\s*exit$/i.test(o) ? "Don't trust" : o;
     // /login: the sign-in link the CLI prints (Open is the primary, for when no browser opened by itself), and a field
     // for the code when it asks for one.
     const url = (sc.lines.join(' ').match(chatUrlRe()) || [])[0], code = sc.lines.some(l => /paste (the )?code/i.test(l)), login = /^(log ?in|sign ?in)/i.test(sc.title);
@@ -985,7 +985,7 @@
       const sc = screenChoice(screenOf(selectedId, 40, true)); if (sc) return h + choiceHtml(sc); // folder trust, /login: a card, not the raw terminal
     }
     if (perm && perm.perm === 'ask') { const plan = lastTool(evs, 'ExitPlanMode', doneBy); return h + (plan && plan.args && plan.args.plan ? planHtml(plan, a.cwd) : askHtml(lastTool(evs, 'AskUserQuestion', doneBy), perm)); }
-    if (perm) return h + permHtml(perm, evs, doneBy);
+    if (perm) { const sc = !permMenu(selectedId) && screenChoice(screenOf(selectedId, 40, true)); return h + (sc ? choiceHtml(sc) : permHtml(perm, evs, doneBy)); } // an unnumbered dialog main flagged (a new folder's trust check): its own choices, not number keys it ignores
     if (a.crashed === 'fatal') return h + `<div class="card err"><div class="card-h">${ICON.alert}<span>The agent stopped</span></div><p>Claude quit ${a.crashMax} times in a row right after starting.</p>${(() => { const t = lastWords(selectedId); return t ? `<pre class="crash-out">${termHtml(t)}</pre>` : ''; })()}<div class="btns"><button class="primary" type="button" data-act="resume">Resume</button></div></div>`;
     // Shown even when the turn had ended: the transcript can't say Claude died at the prompt.
     const cl = crashLine(a, screenOf(selectedId, 60)); if (cl) return h + `<div class="working crash">${ICON.alert}<span>${escH(cl)}</span></div>`;

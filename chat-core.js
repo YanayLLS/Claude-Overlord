@@ -463,7 +463,7 @@ function screenChoice(rows) {
   const options = f < 0 ? [] : body.slice(a, b + 1).map(r => r.replace(/^\s*[❯>]?\s*/, '').trim());
   const text = body.filter((r, i) => r.trim() && (f < 0 || i < a || i > b)).map(r => r.trim().replace(/^[·•]\s*/, ''));
   if (!text.length && !options.length) return null;
-  if (options.some(o => /trust this folder/i.test(o))) return { title: 'Trust this folder?', lines: text.filter(t => /^([a-z]:[\\/]|~|\/)/i.test(t)), options, focus: f - a };
+  if (options.some(o => /trust this folder|^yes, add it$/i.test(o))) return { title: options.some(o => /add it$/i.test(o)) ? 'Add this directory?' : 'Trust this folder?', lines: text.filter(t => /^([a-z]:[\\/]|~|\/)/i.test(t)), options, focus: f - a };
   return { title: text[0].replace(/:$/, ''), lines: text.slice(1).filter(t => !/^security guide$/i.test(t)), options, focus: f < 0 ? -1 : f - a };
 }
 // /context's output (a glyph grid beside the totals) as data for a usage bar: the model, "43.3k/1m tokens", the %,
