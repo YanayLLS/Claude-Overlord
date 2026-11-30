@@ -5628,6 +5628,7 @@ function applySettings(s) {
   if ('prFire' in s) { prFire = s.prFire !== false; const c = document.getElementById('chk-pr-fire'); if (c) c.checked = prFire; applyPrHeat(); }
   if ('prShowAll' in s) prShowAll = !!s.prShowAll;
   if ('prAutoMergeAlways' in s) prAutoAlways = !!s.prAutoMergeAlways;
+  if ('prAutoNoMerge' in s) prAutoNoMerge = !!s.prAutoNoMerge;
   if (s.prSettings) {
     prSettings = s.prSettings;
     selectedRepos = new Set(prSettings.repos || []);
@@ -6543,7 +6544,11 @@ const PR_AUTO_PH = {
   updating: ['Updating', 'busy', PR_SPIN, 'Updating the branch'], merging: ['Merging', 'busy', PR_SPIN, 'Merging'],
   review: ['Needs review', 'y', PR_PERSON, 'Merges once approved'], held: ['Base held', 'y', PR_LOCK, 'Held by a teammate'],
   stuck: ['Retry fix', 'act', PR_RETRY, "The fix agent couldn't start"],
+  green: ['Green', 'g', '<path d="M5 12.5l4.5 4.5L19 7.5"/>', "Checks pass · merge it yourself"], // Merge switch off: kept green, never merged
 };
+const PR_SHIELD = '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/>'; // keep green
+const prAmIc = () => prAutoNoMerge ? PR_SHIELD : PR_WATCH;
+const prAmWord = () => prAutoNoMerge ? 'Keep green' : 'Auto-merge';
 var prAutoUndo = new Map(); // url → timer: a just-cancelled PR shows Undo for 8s
 function prAutoCtl(p, u) {
   if (!p.mine || p.isDraft || p.isCrossRepository) return '';
@@ -6551,17 +6556,20 @@ function prAutoCtl(p, u) {
   if (readyNow && !p.autoMerge) return ''; // Merge now is the job
   const arm = `event.stopPropagation();setPrAutoMerge('${u}',true)`, id = `data-am="${escapeHtml(p.url)}"`;
   if (p.autoMerge) {
-    const ph = PR_AUTO_PH[p.autoPhase] ? p.autoPhase : readyNow ? 'merging' : 'waiting', [lbl, look, ic, tip0] = PR_AUTO_PH[ph];
+    const ph = PR_AUTO_PH[p.autoPhase] ? p.autoPhase : readyNow ? (prAutoNoMerge ? 'green' : 'merging') : 'waiting', [lbl, look, ic, tip1] = PR_AUTO_PH[ph];
+    const tip0 = ph === 'waiting' && prAutoNoMerge ? 'Fixes it if checks fail' : tip1;
+    if (ph === 'green' && mi.enabled) // kept green and mergeable: Merge is yours to press; the pressed shield stops keeping it green
+      return `<span class="pr-amsplit">${prActionBtn(p, u)}<button class="pr-approve pr-am-ic on" ${id} aria-pressed="true" aria-label="Stop keeping green" title="Kept green · click to stop" onclick="event.stopPropagation();setPrAutoMerge('${u}',false)">${prSvg(PR_SHIELD)}</button></span>`;
     const hold = ph === 'held' && prHoldOn(p), tip = ph === 'stuck' && p.autoReason ? p.autoReason : hold ? `Held by @${hold.by}` : tip0;
     const st = ph === 'stuck'
       ? `<button class="st" ${id} title="${escapeHtml(tip)}" onclick="event.stopPropagation();prAutoRetry('${u}')">${prSvg(ic)}${lbl}</button>`
       : `<span class="st" aria-live="polite" title="${escapeHtml(tip)}">${prSvg(ic)}${lbl}</span>`;
-    return `<span class="pr-am armed l-${look}">${st}<button class="cx" ${ph === 'stuck' ? '' : id} aria-label="Cancel fix &amp; merge" onclick="event.stopPropagation();setPrAutoMerge('${u}',false)">${prSvg(PR_X)}</button></span>`;
+    return `<span class="pr-am armed l-${look}">${st}<button class="cx" ${ph === 'stuck' ? '' : id} aria-label="Cancel ${prAmWord().toLowerCase()}" onclick="event.stopPropagation();setPrAutoMerge('${u}',false)">${prSvg(PR_X)}</button></span>`;
   }
   if (prAutoUndo.has(p.url)) return `<button class="pr-approve pr-am undo" ${id} aria-label="Undo cancel" title="Undo cancel" onclick="${arm}">${prSvg('<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-2"/>')}Undo<i></i></button>`;
   if (mi.enabled) // Merge works now, checks still run: Merge stays first; the outline ⏱ is the same arm control as elsewhere
-    return `<span class="pr-amsplit">${prActionBtn(p, u)}<button class="pr-approve pr-am-ic" ${id} aria-pressed="false" aria-label="Auto-merge" title="Auto-merge" onclick="${arm}">${prSvg(PR_WATCH)}</button></span>`;
-  return `<button class="pr-approve pr-am" ${id} aria-pressed="false" onclick="${arm}">${prSvg(PR_WATCH)}Auto-merge</button>`;
+    return `<span class="pr-amsplit">${prActionBtn(p, u)}<button class="pr-approve pr-am-ic" ${id} aria-pressed="false" aria-label="${prAmWord()}" title="${prAmWord()}" onclick="${arm}">${prSvg(prAmIc())}</button></span>`;
+  return `<button class="pr-approve pr-am" ${id} aria-pressed="false" onclick="${arm}">${prSvg(prAmIc())}${prAmWord()}</button>`;
 }
 function prActionBtn(p, u) {
   if (p.mine) {
@@ -6714,8 +6722,9 @@ function prDropdownHead() {
   const scope = scopeIdle ? '' : `<span class="pr-scope">${seg('all', 'All', 'Every open PR')}${seg('dev', 'Into dev', 'Only PRs merging into dev')}${seg('norel', 'Hide releases', 'Hide PRs into alpha, staging, master, main and prod')}</span>`;
   const autoN = prAutoAllList().length;
   return `<div class="pr-dhead"><span>Pull requests</span>${who}${scope}<span class="pr-dhead-btns">`
-    + `<label class="pr-am-always" title="Fix &amp; merge every PR of yours, new ones too" onclick="event.stopPropagation()"><input type="checkbox"${prAutoAlways ? ' checked' : ''} onchange="setPrAutoAlways(this.checked)">${prSvg(PR_WATCH)}Always</label>`
-    + (!prAutoAlways && autoN > 1 ? `<button class="pr-approve pr-am pr-am-all" title="Fix &amp; merge all ${autoN} of your PRs" onclick="event.stopPropagation();prAutoMergeAll()">${prSvg(PR_WATCH)}Auto-merge all<em>${autoN}</em></button>` : '')
+    + `<span class="pr-am-grp"><label class="pr-am-always" title="${prAutoNoMerge ? 'Keep every PR of yours green' : 'Fix &amp; merge every PR of yours'}, new ones too" onclick="event.stopPropagation()"><input type="checkbox"${prAutoAlways ? ' checked' : ''} onchange="setPrAutoAlways(this.checked)">${prSvg(prAmIc())}Always</label>`
+    + `<button class="pr-am-mode" aria-pressed="${!prAutoNoMerge}" title="${prAutoNoMerge ? 'Keeps them green, never merges' : 'Merges once green'}" aria-label="Merge when green" onclick="event.stopPropagation();setPrAutoNoMerge(${!prAutoNoMerge})">${PR_MERGE_SVG}</button></span>`
+    + (!prAutoAlways && autoN > 1 ? `<button class="pr-approve pr-am pr-am-all" title="${prAmWord()} all ${autoN} of your PRs" onclick="event.stopPropagation();prAutoMergeAll()">${prSvg(prAmIc())}${prAmWord()} all<em>${autoN}</em></button>` : '')
     + (prState.prs.some(p => p.archived) ? `<button class="pr-refresh" title="${prCollapsed.has('__archived_open__') ? 'Hide' : 'Show'} archived" style="opacity:${prCollapsed.has('__archived_open__') ? 1 : .45}" onclick="event.stopPropagation();togglePrRepo('__archived_open__')">📦</button>` : '')
     + (window.releasesUi && releasesUi.holdBranches().length ? `<button class="pr-refresh" title="Hold a branch: ask the team not to merge into it until your deploy is out" style="opacity:${prHoldForm ? 1 : .6}" onclick="event.stopPropagation();prHoldToggle()">${prPauseIc(13)}</button>` : '')
     + `<button class="pr-refresh" title="Refresh now" onclick="event.stopPropagation();refreshPrs(this)">↻</button>`
@@ -7230,6 +7239,14 @@ function prAutoAllList() {
 }
 // Header "Always" tick: main.js arms every PR of mine on each poll, new ones too
 var prAutoAlways = false;
+// Header Merge switch: off = armed PRs are only kept green (main.js runAutoMerge stops before update/merge)
+var prAutoNoMerge = false;
+function setPrAutoNoMerge(on) {
+  prAutoNoMerge = on;
+  for (const p of prState.prs || []) if (p.autoMerge && ['green', 'merging', 'review', 'held', 'updating'].includes(p.autoPhase)) p.autoPhase = null; // re-derived next poll
+  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  api.send({ type: 'saveSettings', settings: { prAutoNoMerge: on } });
+}
 function setPrAutoAlways(on) {
   prAutoAlways = on;
   if (on) prAutoMergeAll(); // rows flip now, not on the next poll

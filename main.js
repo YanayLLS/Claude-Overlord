@@ -3105,7 +3105,7 @@ const autoMerging = new Set(); // urls whose merge call is in flight
 const autoFixReason = new Map(); // url → why its fixer couldn't start
 function autoPhaseOf(p) {
   const f = autoFixAgents.get(p.url);
-  return autoPhase(p, { fixing: f === 'starting' || !!prClaimFor(p.url), fixFailed: f === 'failed', merging: autoMerging.has(p.url), held: !!releases.holdOn(p.repo, p.baseRef) });
+  return autoPhase(p, { fixing: f === 'starting' || !!prClaimFor(p.url), fixFailed: f === 'failed', merging: autoMerging.has(p.url), held: !!releases.holdOn(p.repo, p.baseRef), keepGreen: !!settings.prAutoNoMerge });
 }
 // The PR row, the panel's "Auto-merge all" and the local API's pr_auto_merge all arm/disarm through here.
 function setPrAutoMerge(urls, on) {
@@ -3145,6 +3145,7 @@ function runAutoMerge(prs, failedRepos = []) {
         .catch(e => { autoFixAgents.delete(url); send({ type: 'toast', text: `Auto-fix ${name} failed: ${e.message || e}` }); });
       continue;
     }
+    if (settings.prAutoNoMerge) continue; // panel's Merge toggle off: keep it green, never touch the branch or merge
     if (p.mergeState === 'BEHIND' && autoUpdatedSha.get(url) !== p.headSha) {
       autoUpdatedSha.set(url, p.headSha);
       execFile('gh', ['pr', 'update-branch', url], { timeout: 30000, windowsHide: true, shell: process.platform === 'win32' }, (err, _o, stderr) => {
@@ -5956,7 +5957,7 @@ function handleIpc(msg) {
       Object.assign(settings, msg.settings); saveState();
       if ('worldEnabled' in msg.settings) armClickupTimer();
       if ('remoteControl' in msg.settings) syncRemoteControl();
-      if (msg.settings.prAutoMergeAlways) pollPRs();
+      if (msg.settings.prAutoMergeAlways || 'prAutoNoMerge' in msg.settings) pollPRs();
       if ('apiEnabled' in msg.settings) { if (settings.apiEnabled) startLocalApi(); else { stopLocalApi(); sendApiState(); } }
       if ('cpuSaving' in msg.settings) { if (!settings.cpuSaving) { for (const [id, a] of agents) if (a.sleeping) queuePrewarm(id); } else for (const a of agents.values()) a._idleSince = 0; } // off: everyone back up, staggered
       if ('terminalsInApp' in msg.settings && termPane) try { termPane.sync(); } catch {}
@@ -6385,11 +6386,13 @@ function apiHost() {
     repoCheck: (repo) => repoCheck(repo),
     agentToFeature: (id, name, dryRun) => { need(id); return (dryRun ? agentFeaturePlan(id).then(planSummary) : agentToFeature(id, name)).catch(e => { throw new ApiError(400, e.message); }); },
     featureFromWorktree: (p, name) => featureFromWorktree(p, name).catch(e => { throw new ApiError(400, e.message); }),
-    prAutoMerge: ({ urls, on, always }) => {
+    prAutoMerge: ({ urls, on, always, merge }) => {
+      if (typeof merge === 'boolean') { settings.prAutoNoMerge = !merge; saveState(); send({ type: 'settings', settings: publicSettings() }); pollPRs(); }
       if (typeof always === 'boolean') { settings.prAutoMergeAlways = always; saveState(); send({ type: 'settings', settings: publicSettings() }); }
-      if (always === false && !urls) return { urls: [], always }; // just untick "Always"; armed PRs stay armed
+      if ((always === false || (typeof merge === 'boolean' && always === undefined)) && !urls) return { urls: [], ...(typeof always === 'boolean' && { always }), ...(typeof merge === 'boolean' && { merge }) }; // a switch alone arms nothing
       const res = { urls: setPrAutoMerge(urls || prAutoMergeable((settings.prCache || {}).prs).map(p => p.url), on) };
       if (typeof always === 'boolean') res.always = always;
+      if (typeof merge === 'boolean') res.merge = merge;
       return res;
     },
     prList: (o) => prClaimsApi.list(o), prMerge: (pr) => prClaimsApi.merge(pr), prApprove: (pr) => prClaimsApi.approve(pr),

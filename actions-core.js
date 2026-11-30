@@ -126,10 +126,12 @@ const ENV_BRANCH = /^(dev|develop|alpha|staging|master|main|production|prod(-.*)
 // already on the PR's branch — else the repo's main checkout, told to switch to it. It loops — read the
 // failed logs, fix or rerun, push to the PR, watch — until green.
 // What an armed "Fix & merge" PR is doing now (main.js runAutoMerge acts on the same states; the row shows this).
-// ctx: fixing (a fixer agent is alive), fixFailed (it couldn't start), merging, held (a teammate's hold on the base).
+// ctx: fixing (a fixer agent is alive), fixFailed (it couldn't start), merging, held (a teammate's hold on the base),
+// keepGreen (fix only, never update or merge: green is the end).
 function autoPhase(p, ctx) {
   const red = p.checks === 'fail' || p.mergeable === 'CONFLICTING' || p.mergeState === 'DIRTY';
   if (red) return ctx.fixFailed ? 'stuck' : ctx.fixing ? 'fixing' : 'waiting';
+  if (ctx.keepGreen) return p.checks === 'pass' || p.checks === 'none' ? 'green' : 'waiting';
   if (ctx.merging) return 'merging';
   if (p.mergeState === 'BEHIND') return 'updating';
   if (p.checks === 'pass' || p.checks === 'none') {

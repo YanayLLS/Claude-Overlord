@@ -116,6 +116,9 @@ test('pr_auto_merge: all of mine by default, explicit urls, cancel, rejects non-
   await api.call('pr_auto_merge', { always: true });
   assert.deepStrictEqual(calls[2], { urls: undefined, on: true, always: true });
   await assert.rejects(api.call('pr_auto_merge', { always: 'yes' }), { status: 400 });
+  await api.call('pr_auto_merge', { merge: false });
+  assert.deepStrictEqual(calls[3], { urls: undefined, on: true, merge: false });
+  await assert.rejects(api.call('pr_auto_merge', { merge: 'no' }), { status: 400 });
 });
 
 test('pr_list / pr_merge / pr_approve / pr_fix / pr_hide reach the host; a host { error } is 409', async () => {

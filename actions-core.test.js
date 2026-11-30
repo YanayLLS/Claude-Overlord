@@ -201,6 +201,11 @@ const { fixPrPlan } = require('./actions-core');
   assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'BLOCKED' }, {}), 'review');
   assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'CLEAN' }, { held: true }), 'held');
   assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'CLEAN' }, { merging: true }), 'merging');
+  // keep green (no merge): red still gets fixed; green is the end, whatever review/behind/hold says
+  const k = { keepGreen: true };
+  assert.strictEqual(autoPhase({ ...p, checks: 'fail' }, { ...k, fixing: true }), 'fixing');
+  assert.strictEqual(autoPhase(p, k), 'waiting');
+  for (const mergeState of ['CLEAN', 'BLOCKED', 'BEHIND']) assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState }, { ...k, held: true }), 'green');
 }
 console.log('autoPhase ok');
 
