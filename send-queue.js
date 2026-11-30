@@ -78,4 +78,9 @@ function makeSender({ getTerm, writeChunked = (t, s) => t.write(s), isImage = ()
   };
 }
 
-module.exports = { makeSender, pasteSettleMs };
+// A message Enter'd 30 s ago still isn't in the transcript, Claude's turn timer hasn't ticked for a minute and the
+// transcript hasn't grown either: the CLI froze (alive, takes keystrokes, never answers). A busy CLI that queued the
+// message keeps its timer ticking, so it never counts.
+const cliFrozen = ({ now, sentAt, liveTurnAt, mtimeMs }) => now - sentAt >= 30e3 && now - (liveTurnAt || 0) >= 60e3 && now - (mtimeMs || 0) >= 60e3;
+
+module.exports = { makeSender, pasteSettleMs, cliFrozen };

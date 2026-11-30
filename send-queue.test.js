@@ -1,6 +1,6 @@
 // Run: node send-queue.test.js
 const assert = require('assert');
-const { makeSender } = require('./send-queue');
+const { makeSender, cliFrozen } = require('./send-queue');
 
 (async () => {
   const writes = []; let now = 0;
@@ -79,6 +79,13 @@ const { makeSender } = require('./send-queue');
   // still() false by the time a CLI is ready (it reached the transcript after all): not sent twice.
   { const w = []; const tw = { write: (x) => w.push(x) }; const s = makeSender({ getTerm: () => tw, wait });
     await s.prompt(1, 'dup', 0, null, { still: () => false }); assert.strictEqual(w.length, 0, 'skipped'); }
+
+  // A message Enter'd into a CLI that never writes it down, with no turn timer ticking and a quiet transcript: frozen.
+  { const now = 1e6;
+    assert.ok(cliFrozen({ now, sentAt: now - 35e3, liveTurnAt: now - 50 * 60e3, mtimeMs: now - 50 * 60e3 }), 'stuck 50 min, message unanswered');
+    assert.ok(!cliFrozen({ now, sentAt: now - 5e3, liveTurnAt: 0, mtimeMs: 0 }), 'just sent: give it time');
+    assert.ok(!cliFrozen({ now, sentAt: now - 35e3, liveTurnAt: now - 2e3, mtimeMs: 0 }), 'turn timer ticking: busy, the CLI queued it');
+    assert.ok(!cliFrozen({ now, sentAt: now - 35e3, liveTurnAt: 0, mtimeMs: now - 3e3 }), 'transcript still growing'); }
 
   console.log('send-queue: all tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

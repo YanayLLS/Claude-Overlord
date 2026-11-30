@@ -171,7 +171,7 @@ const { themeOf, titleBarColors } = require('./theme-core');
 const shownStatus = (a) => (a.isWaiting && !busyBgCount(a.bgTasks, a.fullText) ? 'waiting' : 'active'); // background shells alone don't count: the CLI calls that turn done
 const { parseState } = require('./state-core');
 const { scanSessions, mergeRecovered, listSessions } = require('./recover-core');
-const { makeSender } = require('./send-queue');
+const { makeSender, cliFrozen } = require('./send-queue');
 const { normalizePasteText } = require('./paste-core');
 const { KBD_SRC, hwndOf, cscPath, kbdExeName, kbdPowershell } = require('./kbd-core');
 const { migrateLegacy } = require('./state-dir');
@@ -1261,6 +1261,12 @@ function chatDeliver(id, text, parts, erase, onSubmit, intoDialog = false) {
     // box that's nothing. 4 s, not 10: the transcript has a sent message within a second or two.
     const t0 = terminals.get(id);
     setTimeout(() => { const a = agents.get(id); if (!e.done && a && a.isWaiting && terminals.get(id) === t0 && cliReady(id)) { flog('agent ' + id + ': a sent message not in the transcript after 4s idle - Enter again'); try { t0.write('\r'); } catch {} } }, 4000);
+    // Still not there: the CLI froze (2026-11-30: one sat 50 min showing idle, every message typed into it lost). Restart
+    // it like a crash: the resume tells Claude, and this message goes again into the new CLI (resendUnconfirmed).
+    setTimeout(() => { const a = agents.get(id); let mtimeMs = 0; try { mtimeMs = fs.statSync(a.jsonlFile).mtimeMs; } catch {}
+      if (e.done || !a || terminals.get(id) !== t0 || !cliFrozen({ now: Date.now(), sentAt: e.at, liveTurnAt: a.liveTurnAt, mtimeMs })) return;
+      flog('agent ' + id + ': CLI frozen (a sent message unanswered 30s, no turn timer, quiet transcript) - restarting it');
+      a._frozen = true; killPty(t0); }, 30000);
   } };
   e.resend = () => { if (e.done || ++e.tries > 3) return; if (parts) cliSend.parts(id, parts, 0, opts); else cliSend.prompt(id, text, 0, onSubmit, opts); };
   if (parts) cliSend.parts(id, parts, erase, opts); else cliSend.prompt(id, text, erase, onSubmit, opts);
@@ -1879,13 +1885,14 @@ function handleTermExit(id, exitCode) {
   // Crash = any non-zero exit. Claude dying at the prompt (not mid-tool) is still a crash;
   // the old `wasActive` gate silently let those through as a normal "[Session ended]".
   // A clean exit (user typed /exit, code 0) is still not a crash.
-  const crashed = exitCode !== 0 && exitCode !== undefined;
+  const frozen = !!a._frozen; a._frozen = false; // Overlord killed a frozen CLI (chatDeliver): a crash, whatever the code
+  const crashed = (exitCode !== 0 && exitCode !== undefined) || frozen;
   if (crashed) a.crashed = true; // watchdog must not flip a crashed card to 'waiting'
   // The why: exit code + what the CLI printed last (its error), with ANSI stripped.
   if (crashed) { const b = termBuffers.get(id), tail = b ? b.chunks.slice(-20).join('').slice(-1500) : ''; flog(`agent ${id} "${String(a.title || '').slice(0, 30)}" exited ${exitCode} after ${Math.round((Date.now() - (a._spawnAt || 0)) / 1000)}s: ${JSON.stringify(tail.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b./g, '').replace(/\s+/g, ' ').slice(-700))}`); }
   if (crashed && a.crashCount < MAX_CRASH_RETRIES) {
     a.crashCount++;
-    a._crashNudge = !a.isWaiting || hadBg; // died mid-turn or with background work → tell the resumed Claude to carry on
+    a._crashNudge = frozen ? cutOffNudge('Your Claude process froze') : !a.isWaiting || hadBg; // died mid-turn or with background work → tell the resumed Claude to carry on
     console.log(`[Overlord] Agent ${id} crashed (exit ${exitCode}), auto-resuming (${a.crashCount}/${MAX_CRASH_RETRIES})`);
     send({ type: 'termData', id, data: `\r\n\x1b[33m[Crashed — auto-resuming ${a.crashCount}/${MAX_CRASH_RETRIES}...]\x1b[0m\r\n` });
     send({ type: 'crashed', id, crashCount: a.crashCount, maxRetries: MAX_CRASH_RETRIES });
