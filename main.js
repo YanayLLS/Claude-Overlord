@@ -10,6 +10,7 @@ const net = require('net');
 let autoUpdater = null; // electron-updater: packaged builds only, loaded on app ready (setupAutoUpdater)
 const pty = require('node-pty');
 const wt = require('./worktree');
+const holders = require('./worktree-holders');
 const { planRedirect, planShellRedirect } = require('./feature-redirect');
 const nodeReq = require('./node-req');
 const featureEnvLib = require('./feature-env');
@@ -4866,7 +4867,10 @@ const pendingRemovals = new Map();
 // The one delete path for a worktree's folder (and branch): a plain Remove and a cleanup waiting on a merged PR.
 function deleteWorktreeFolder({ repo, path: dest, branch }, deleteBranch) {
   const key = dest.toLowerCase();
-  const job = wt.removeWorktree({ repo, dest, branch, deleteBranch: !!deleteBranch })
+  // Orphaned dev servers / test runs an agent left in the folder outlive its pty and lock it.
+  const job = holders.releaseDir(dest)
+    .then(pids => { if (pids.length) flog(`worktree ${dest}: stopped ${pids.length} process(es) holding it: ${pids.join(', ')}`); })
+    .then(() => wt.removeWorktree({ repo, dest, branch, deleteBranch: !!deleteBranch }))
     .catch(e => { flog('removeWorktree cleanup failed:', e); send({ type: 'toast', text: `Cleanup of ${branch} folder failed — remove it manually` }); })
     .finally(() => { if (pendingRemovals.get(key) === job) pendingRemovals.delete(key); });
   pendingRemovals.set(key, job);
@@ -5357,7 +5361,7 @@ function handleIpc(msg) {
       const entry = findWorktree(msg.path);
       if (!entry) break;
       stopDevServer(msg.path);
-      for (const [id, a] of agents) { if (a.cwd === msg.path) closeAgent(id); }
+      for (const [id, a] of agents) { if (holders.insideDir(a.cwd, msg.path)) closeAgent(id); } // also agents working in a subfolder
       // Optimistic: drop from state + UI now so it feels instant; deleting node_modules
       // (thousands of files) is slow, so run the actual git worktree removal in the background.
       settings.worktrees = (settings.worktrees || []).filter(w => w.path !== msg.path);
