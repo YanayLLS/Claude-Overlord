@@ -126,4 +126,7 @@ function reconcileLogins(data, cliEmail, who) {
   return changed;
 }
 
-module.exports = { profileEmail, reconcileLogins, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };
+// The saved login an email belongs to (by email, or by label when none is saved), or null.
+const labelOf = (data, email) => { const lc = (s) => (s || '').toLowerCase(), a = email && data.accounts.find(x => lc(x.email || x.label) === lc(email)); return a ? a.label : null; };
+
+module.exports = { labelOf, profileEmail, reconcileLogins, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };

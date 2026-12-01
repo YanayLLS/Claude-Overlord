@@ -77,3 +77,13 @@ assert.ok(refreshScope({}).includes('user:inference'));
   assert.strictEqual(reconcileLogins(y, null, {}), false);
   assert.strictEqual(y.accounts[0].credentials.claudeAiOauth.accessToken, 'Z');
 }
+
+// labelOf: the saved login an email is, by email (case-insensitive) or by label when no email is saved.
+{
+  const { labelOf } = require('./account-core');
+  const d = { accounts: [{ label: 'a@x' }, { label: 'main', email: 'B@x' }] };
+  assert.strictEqual(labelOf(d, 'A@X'), 'a@x');
+  assert.strictEqual(labelOf(d, 'b@x'), 'main');
+  assert.strictEqual(labelOf(d, 'c@x'), null);
+  assert.strictEqual(labelOf(d, null), null);
+}

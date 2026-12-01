@@ -4174,19 +4174,26 @@ async function switchAccount(label, auto) {
       if (so?.refreshToken && !acctCore.validToken(so, Date.now())) {
         try { await acctCore.mintUsageToken(pre); saveMinted(pre); } catch (e) { flog('switch: refresh of saved login failed:', e.message); }
       }
+      // Labels drift: a save under a stale activeLabel once put mrnadel's token under mrnadel2, so both bars
+      // read one login. Ask the server whose each token is (before the load below: no await after it).
+      let curCreds = null; try { curCreds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
+      const [curWho, targetWho] = await Promise.all([acctCore.profileEmail(curCreds?.claudeAiOauth?.accessToken),
+        acctCore.profileEmail(findAccount(loadAccounts(), label)?.credentials?.claudeAiOauth?.accessToken)]);
       const data = loadAccounts();
       const target = data.accounts.find(a => a.label === label);
       if (!target) return;
-      // Save current credentials under active label before switching (a login the CLI blanked after a
+      // Save the current login under the account it really is (a login the CLI blanked after a
       // failed refresh is not saved over the last good copy)
-      if (data.activeLabel) {
-        try {
-          const curCreds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
-          const curIdx = data.accounts.findIndex(a => a.label === data.activeLabel);
-          if (curIdx >= 0 && curCreds?.claudeAiOauth?.accessToken) { data.accounts[curIdx].credentials = curCreds; data.accounts[curIdx].meta = getAccountMeta(); }
-        } catch {}
+      const curLabel = curWho ? acctCore.labelOf(data, curWho) : data.activeLabel;
+      const curIdx = data.accounts.findIndex(a => a.label === curLabel);
+      if (curIdx >= 0 && curCreds?.claudeAiOauth?.accessToken) { data.accounts[curIdx].credentials = curCreds; data.accounts[curIdx].meta = getAccountMeta(); }
+      if (targetWho && acctCore.labelOf(data, targetWho) !== label) { // its saved login is another account: sign in again
+        flog('switch:', label, 'holds a login of', targetWho);
+        saveAccountsFile(data);
+        if (!auto) signInAs(target);
+        return;
       }
-      const fromLabel = data.activeLabel;
+      const fromLabel = curLabel || data.activeLabel;
       fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(target.credentials, null, 2));
       data.activeLabel = target.label;
       saveAccountsFile(data);
@@ -4198,6 +4205,12 @@ async function switchAccount(label, auto) {
       // Saved creds carry a refresh token — only open the browser if the CLI says they're dead.
       refreshAuthStatus(true).then(() => {
       if (_cachedAuthStatus?.loggedIn || auto) { guardCreds(fromLabel, target.credentials?.claudeAiOauth?.accessToken); fetchUsage(); return; } // auto: never pop a browser unasked
+      signInAs(target);
+      });
+}
+// `claude auth login` in the browser; whichever account is signed in is saved under its own label.
+function signInAs(target) {
+      send({ type: 'toast', text: `Sign in as ${target.label} in the browser` });
       const switchLoginProc = spawn('claude', ['auth', 'login'], { shell: true, stdio: 'ignore', detached: true });
       switchLoginProc.unref();
       let switchPrevToken = getApiKey();
@@ -4206,13 +4219,17 @@ async function switchAccount(label, auto) {
         if (newToken && newToken !== switchPrevToken) {
           clearInterval(switchCheckInterval);
           _cachedAuthStatus = null;
-          refreshAuthStatus(true).then(() => {
+          Promise.all([acctCore.profileEmail(newToken), refreshAuthStatus(true)]).then(([who]) => {
             const switchData = loadAccounts();
-            const switchIdx = switchData.accounts.findIndex(a => a.label === target.label);
+            const lbl = (who && acctCore.labelOf(switchData, who)) || (who ? null : target.label);
+            if (who && lbl !== target.label) send({ type: 'toast', text: `Signed in as ${who}, not ${target.label}` });
+            const switchIdx = switchData.accounts.findIndex(a => a.label === lbl);
             if (switchIdx >= 0) {
               try { switchData.accounts[switchIdx].credentials = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
               switchData.accounts[switchIdx].meta = getAccountMeta();
-              switchData.accounts[switchIdx].email = getAccountEmail();
+              switchData.accounts[switchIdx].email = who || getAccountEmail();
+              delete switchData.accounts[switchIdx].usageToken;
+              switchData.activeLabel = lbl;
               saveAccountsFile(switchData);
             }
             send({ type: 'accountInfo', ...getCurrentAccountInfo() });
@@ -4221,7 +4238,6 @@ async function switchAccount(label, auto) {
         }
       }, 1000);
       setTimeout(() => clearInterval(switchCheckInterval), 120000);
-      });
 }
 
 // ── Auto-switch: the active login nears a limit (session, week or a model cap) → the saved login
@@ -4273,15 +4289,21 @@ function unguardCreds() {
   if (!credGuard) return;
   clearTimeout(credGuard.timer); fs.unwatchFile(CREDENTIALS_PATH, checkCreds); credGuard = null;
 }
-function checkCreds() {
+async function checkCreds() {
   if (!credGuard) return;
   let cur; try { cur = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch { return; }
   if (!cur?.claudeAiOauth?.accessToken || cur.claudeAiOauth.accessToken === credGuard.token) return;
-  const data = loadAccounts(), from = findAccount(data, credGuard.fromLabel), to = findAccount(data, data.activeLabel);
+  const g = credGuard, who = await acctCore.profileEmail(cur.claudeAiOauth.accessToken);
+  if (credGuard !== g) return;
+  credGuard.token = cur.claudeAiOauth.accessToken;
+  const data = loadAccounts(), owner = (who && acctCore.labelOf(data, who)) || credGuard.fromLabel;
+  if (owner === data.activeLabel) { const me = findAccount(data, owner); if (me) { me.credentials = cur; saveAccountsFile(data); } return; } // its own refresh
+  const from = findAccount(data, owner), to = findAccount(data, data.activeLabel);
   if (!from || !to?.credentials) return unguardCreds();
   from.credentials = cur; saveAccountsFile(data);
   fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(to.credentials, null, 2));
-  flog('credentials reverted to', credGuard.fromLabel, 'by an old-login refresh; put', data.activeLabel, 'back');
+  credGuard.token = to.credentials.claudeAiOauth?.accessToken;
+  flog('credentials reverted to', owner, 'by an old-login refresh; put', data.activeLabel, 'back');
 }
 
 // ── Agents pinned to another saved login (account-core.js) ──
@@ -4392,10 +4414,17 @@ async function accountUsage(label) {
   if (!acct) return null;
   // The active login's saved refresh token is the CLI's: minting from it would revoke the CLI's copy.
   if (label === data.activeLabel) return requestOauthUsage(getApiKey());
-  let t = acctCore.validToken(acct.usageToken, Date.now());
-  if (!t) { t = await acctCore.mintUsageToken(acct); saveMinted(acct); }
+  let t = acctCore.validToken(acct.usageToken, Date.now()), minted = false;
+  if (!t) { t = await acctCore.mintUsageToken(acct); minted = true; }
+  if (!_ownTokens.has(t)) {
+    const who = await acctCore.profileEmail(t);
+    if (who && acctCore.labelOf(loadAccounts(), who) !== label) throw new Error(`${label}'s saved login is ${who}: sign in again`);
+    if (who) _ownTokens.add(t);
+  }
+  if (minted) saveMinted(acct);
   return requestOauthUsage(t);
 }
+const _ownTokens = new Set(); // ponytail: grows by one per 8h token per login; fine for an app restarted weekly
 
 // Usage comes from the OAuth usage endpoint first (one GET, every bucket incl. per-model caps,
 // no tokens spent — what Claude Code's /usage screen reads). It is undocumented, so any failure
