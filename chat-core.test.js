@@ -423,6 +423,21 @@ test('a menu option wrapped beside a preview keeps its whole label', () => {
   assert.deepStrictEqual(optLine({ label: 'A. Fast', desc: '' }, 'Ships today', false), { label: 'A. Fast', desc: 'Ships today' });
 });
 
+test("Claude's input box is recognized by its mode line alone (narrow terminal, resumed session: no hint, no Try)", () => {
+  const { INPUT_BOX_RE, crashLine } = require('./chat-core');
+  // 2026-12-01: the resumed CLI at 48 columns drew only this footer; nothing matched, its messages sat at "Sending…".
+  assert.ok(INPUT_BOX_RE.test('  [CAVEMAN]    ⏵⏵ bypass permissions on'));
+  assert.ok(INPUT_BOX_RE.test('⏵⏵bypasspermissionson')); // spaces arrive as cursor moves, stripped
+  assert.ok(INPUT_BOX_RE.test('  ⏸ plan mode on'));
+  assert.ok(INPUT_BOX_RE.test('  ⏵⏵ accept edits on'));
+  assert.ok(INPUT_BOX_RE.test('  ⏵⏵ auto mode on'));
+  assert.ok(INPUT_BOX_RE.test('  ? for shortcuts') && INPUT_BOX_RE.test('(shift+tab to cycle)'));
+  // Prose about the modes, a cmd.exe prompt: not Claude's input box.
+  assert.ok(!INPUT_BOX_RE.test('turn bypass permissions on in settings'));
+  assert.ok(!INPUT_BOX_RE.test('Microsoft Windows [Version 10.0.26200] D:/Work/Overlord>'));
+  const a = { crashed: 'resuming', crashCount: 1, crashMax: 3 };
+  assert.strictEqual(crashLine(a, ['[Crashed — auto-resuming 1/3...]', ' ▐▛███▛█   Claude Code', '> ', '  [CAVEMAN] ⏵⏵ bypass permissions on']), '');
+});
 test('a Monitor event (no <status>) does not end the watch; its final notice does', () => {
   const { bgEnded } = require('./chat-core');
   assert.strictEqual(bgEnded([{ type: 'bgdone', taskId: 'm1', status: '', text: 'Monitor event: "x"' }], new Map()).size, 0);

@@ -1003,7 +1003,7 @@ const SYSTEM_MSG_RE = /^<(?:command-name|local-command|system-reminder|task-noti
 function movesTurn(line) { try { return /^(assistant|user|progress)$/.test(JSON.parse(line).type); } catch { return false; } }
 // Claude's input box is up. Spaces arrive as cursor moves, so the stripped text has none;
 // in bypass mode the footer shows "shift+tab to cycle" instead of "? for shortcuts".
-const CLAUDE_READY_RE = new RegExp(`Welcome back|Try\s*["']|${require('./chat-core').INPUT_BOX_RE.source}`, 'i'); // a resumed CLI has no "Try" hint, and a narrow one only its mode line
+const CLAUDE_READY_RE = new RegExp(String.raw`Welcome back|Try\s*["']|` + require('./chat-core').INPUT_BOX_RE.source); // a resumed CLI has no "Try" hint, and a narrow one only its mode line
 function isSystemMessage(text) { return SYSTEM_MSG_RE.test(text.trim()); }
 // Claude Code appends reminder-only user records while idle (e.g. after /rename) — not a turn start
 function isReminderOnly(text) { return text.trim().startsWith('<system-reminder>'); }
