@@ -5571,7 +5571,10 @@ function handleIpc(msg) {
     case 'previewLoad': if (preview) preview.load(msg.url); break;
     case 'previewReload': if (preview) preview.reload(); break;
     case 'previewOcclude': if (preview) preview.occlude(!!msg.on); break;
-    case 'reclaimFocus': if (preview) preview.reclaimFocus(!!msg.typing); break;
+    case 'reclaimFocus':
+      if (msg.click) { if (mainWindow && !mainWindow.isDestroyed()) { flog('focus: a click in the window found the keyboard held elsewhere; handed back'); mainWindow.webContents.focus(); } } // see index.html
+      else if (preview) preview.reclaimFocus(!!msg.typing);
+      break;
     case 'previewSetDevice': if (preview) preview.setDevice(msg.device); break;
     case 'previewSendErrors': if (preview) preview.sendErrors(msg.id); break;
     case 'previewClearErrors': if (preview) preview.clearErrors(msg.id); break;

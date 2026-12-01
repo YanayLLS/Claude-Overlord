@@ -4623,6 +4623,9 @@ window.addEventListener('blur', () => {
   // typing: a key went down in the last second, so this wasn't you clicking into the page; it's taken back even with no load
   if (a && a.matches && a.matches('textarea, input, [contenteditable="true"]')) api.send({ type: 'reclaimFocus', typing: Date.now() - _lastKeyAt < 1000 });
 });
+// A click in the app while an embedded view still holds the keyboard: Electron leaves the keyboard with the view, so the
+// reply box shows a caret but takes no keys until the window is deactivated and activated again (the Win key). Main hands it back.
+document.addEventListener('pointerdown', () => { if (!document.hasFocus()) api.send({ type: 'reclaimFocus', click: true }); }, true);
 
 // Fit on any resize of the terminal panel, container, or window
 let fitRaf = 0;
