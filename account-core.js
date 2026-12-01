@@ -84,13 +84,46 @@ function loginMove(a) {
   return a.isWaiting && !bg ? { nudge: null } : null;
 }
 
-// The saved login the CLI is really signed in as, when that isn't activeLabel (a /login, a CLI re-login
-// after a revoked refresh). Else null. Without this, the "active" bar read one login and the other bar,
-// read with that same login's saved token, showed it a second time.
-function realActive(data, email) {
-  const lc = (s) => (s || '').toLowerCase();
-  const hit = email && data.accounts.find(a => lc(a.email || a.label) === lc(email));
-  return hit && hit.label !== data.activeLabel ? hit.label : null;
+// The email a token really belongs to, from the profile endpoint; null when it can't tell.
+// `claude auth status` is no good for this: it reads ~/.claude.json, which keeps the previous
+// login's email after a credentials swap.
+function profileEmail(token) {
+  return new Promise((resolve) => {
+    const req = https.request({ hostname: 'api.anthropic.com', path: '/api/oauth/profile', timeout: 15000,
+      headers: { authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', accept: 'application/json' } }, (res) => {
+      let out = '';
+      res.on('data', c => { out += c; });
+      res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(out).account.email || null : null); } catch { resolve(null); } });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => req.destroy());
+    req.end();
+  });
 }
 
-module.exports = { realActive, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };
+// Puts every saved token back under the login it really belongs to. `who` maps an access token to
+// its profile email (missing = unknown, left alone). The CLI's login (cliEmail) becomes activeLabel.
+// A wrong activeLabel made a switch save one login's credentials under the other's label, so both
+// usage bars read the same login. Mutates data; true when anything changed.
+function reconcileLogins(data, cliEmail, who) {
+  const lc = (s) => (s || '').toLowerCase(), key = (a) => lc(a.email || a.label);
+  const owner = (t) => (t && t.accessToken && who[t.accessToken] ? lc(who[t.accessToken]) : null);
+  const creds = (a) => a.credentials && a.credentials.claudeAiOauth;
+  let changed = false;
+  const before = data.accounts.map(a => ({ credentials: a.credentials, usageToken: a.usageToken }));
+  data.accounts.forEach((a, n) => {
+    const want = key(a);
+    for (const [field, tok] of [['credentials', creds], ['usageToken', (x) => x.usageToken]]) {
+      const mine = owner(tok(before[n]));
+      if (!mine || mine === want) continue;
+      const i = before.findIndex(b => owner(tok(b)) === want);
+      a[field] = i >= 0 ? before[i][field] : undefined; // another login's token is never kept: a refresh from it would revoke that login's copy
+      changed = true;
+    }
+  });
+  const hit = cliEmail && data.accounts.find(a => key(a) === lc(cliEmail));
+  if (hit && hit.label !== data.activeLabel) { data.activeLabel = hit.label; changed = true; }
+  return changed;
+}
+
+module.exports = { profileEmail, reconcileLogins, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };

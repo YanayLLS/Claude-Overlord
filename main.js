@@ -1003,7 +1003,7 @@ const SYSTEM_MSG_RE = /^<(?:command-name|local-command|system-reminder|task-noti
 function movesTurn(line) { try { return /^(assistant|user|progress)$/.test(JSON.parse(line).type); } catch { return false; } }
 // Claude's input box is up. Spaces arrive as cursor moves, so the stripped text has none;
 // in bypass mode the footer shows "shift+tab to cycle" instead of "? for shortcuts".
-const CLAUDE_READY_RE = /Welcome back|\?\s*for\s*shortcuts|shift\+tab\s*to\s*cycle|Try\s*["']/;
+const CLAUDE_READY_RE = new RegExp(`Welcome back|Try\s*["']|${require('./chat-core').INPUT_BOX_RE.source}`, 'i'); // a resumed CLI has no "Try" hint, and a narrow one only its mode line
 function isSystemMessage(text) { return SYSTEM_MSG_RE.test(text.trim()); }
 // Claude Code appends reminder-only user records while idle (e.g. after /rename) — not a turn start
 function isReminderOnly(text) { return text.trim().startsWith('<system-reminder>'); }
@@ -4138,8 +4138,6 @@ function refreshAuthStatus(force) {
       if (!err) {
         try {
           _cachedAuthStatus = JSON.parse(stdout.trim());
-          const data = loadAccounts(), real = !credGuard && acctCore.realActive(data, _cachedAuthStatus.email);
-          if (real) { flog('active login is really', real, 'not', data.activeLabel); data.activeLabel = real; saveAccountsFile(data); }
           send({ type: 'accountInfo', ...getCurrentAccountInfo() });
         } catch {}
       }
@@ -4367,6 +4365,27 @@ function saveMinted(acct) {
   const d = loadAccounts(), f = findAccount(d, acct.label);
   if (f) { f.credentials = acct.credentials; f.usageToken = acct.usageToken; saveAccountsFile(d); }
 }
+// Asks the profile endpoint who each live token belongs to (the CLI's and every saved one) and files
+// them back under the right logins, the CLI's login becoming the active one. See reconcileLogins.
+let _reconciling = null;
+function reconcileLogins() {
+  if (_reconciling) return _reconciling;
+  return (_reconciling = (async () => {
+    const now = Date.now(), cli = getApiKey(), toks = new Set(cli ? [cli] : []);
+    for (const a of loadAccounts().accounts) for (const t of [a.credentials?.claudeAiOauth, a.usageToken]) if (t?.accessToken && t.expiresAt > now) toks.add(t.accessToken);
+    const who = {};
+    for (const t of toks) { const e = await acctCore.profileEmail(t); if (e) who[t] = e; }
+    if (credGuard) return false; // agents still on the old login rewrite the credentials file meanwhile
+    const data = loadAccounts(), from = data.activeLabel; // re-read: nothing awaits between here and the save
+    if (!acctCore.reconcileLogins(data, cli && who[cli], who)) return false;
+    flog('logins reconciled: active', from, '->', data.activeLabel);
+    saveAccountsFile(data);
+    lastUsage = null;
+    send({ type: 'accountInfo', ...getCurrentAccountInfo() });
+    return true;
+  })().catch((e) => { flog('reconcile logins failed:', e); return false; }).finally(() => { _reconciling = null; }));
+}
+
 // Another login's usage, read with an 8h token from its saved refresh token.
 async function accountUsage(label) {
   const data = loadAccounts(), acct = findAccount(data, label);
@@ -4391,8 +4410,13 @@ function fetchUsage() {
     return;
   }
   usageInFlight = true;
-  if (apiKey !== _usageKey) { if (_usageKey) refreshAuthStatus(true); _usageKey = apiKey; } // the CLI's login changed under us
-  requestOauthUsage(apiKey).then((usage) => {
+  let ready = Promise.resolve();
+  if (apiKey !== _usageKey) { // first read, or the CLI's login changed under us: check who it really is first
+    if (_usageKey) refreshAuthStatus(true);
+    _usageKey = apiKey;
+    ready = reconcileLogins();
+  }
+  ready.then(() => requestOauthUsage(apiKey)).then((usage) => {
     usageInFlight = false;
     usage.fetchedAt = Date.now();
     lastUsage = usage;
