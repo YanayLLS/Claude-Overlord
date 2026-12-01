@@ -250,6 +250,19 @@ test('screenPermRows: a sub-agent\'s permission dialog with a long command keeps
   assert.strictEqual(screenPermRows(['just a reply']), null);
 });
 
+test('screenPermRows: a quoted block the CLI wrapped at its width is one line again; its dotted dividers stay a break', () => {
+  const { screenPermRows } = require('./chat-core');
+  const rows = ['─'.repeat(109), ' Bash command · from the general-purpose agent', ' Run shell command', '╌'.repeat(109),
+    ' │ cd /c/Users/mrnad/AppData/Local/Temp/claude/53e5381cff8baef7/289edc6b-986c-4101-ace4-06cdc3d03caf/scratch',
+    ' │ pad/perf; rm -f cmp/*; timeout 900 node compare.js prof_base.html A 2>&1 | grep ERR; timeout 900 node',
+    ' │ compare.js prof_opt.html B 2>&1 | grep ERR; ../venv/Scripts/python.exe -I cmp.py A B | grep -v " 0 (0"', '╌'.repeat(109),
+    " │ Dangerous rm operation on 'cmp/*': Claude Code can't follow the directory changes in this command, so it",
+    " │ can't tell what that would remove", '', ' Do you want to proceed?', ' > 1. Yes', '   2. No', '', ' Esc to cancel · Tab to amend'];
+  assert.deepStrictEqual(screenPermRows(rows).body, ['Bash command · from the general-purpose agent', 'Run shell command', '',
+    '│ cd /c/Users/mrnad/AppData/Local/Temp/claude/53e5381cff8baef7/289edc6b-986c-4101-ace4-06cdc3d03caf/scratchpad/perf; rm -f cmp/*; timeout 900 node compare.js prof_base.html A 2>&1 | grep ERR; timeout 900 node compare.js prof_opt.html B 2>&1 | grep ERR; ../venv/Scripts/python.exe -I cmp.py A B | grep -v " 0 (0"',
+    '', "│ Dangerous rm operation on 'cmp/*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove"]);
+});
+
 test('screenPermRows: the dialog rule wrapped onto the question row is not part of the question', () => {
   const { screenPermRows } = require('./chat-core');
   assert.strictEqual(screenPermRows(['x', '─'.repeat(40) + 'Do you want to create hello.txt?', ' ❯ 1. Yes', '   2. No']).question, 'Do you want to create hello.txt?');

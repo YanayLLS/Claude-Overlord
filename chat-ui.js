@@ -1378,7 +1378,9 @@
     // Until the transcript writes its own interrupt note for this turn, the chat shows one.
     const noted = evs && (() => { for (let k = evs.length - 1; k >= 0; k--) { if (evs[k].type === 'interrupt') return true; if (evs[k].type === 'prompt') return false; } return false; })();
     const stopNote = a._stopAt && now - a._stopAt < 8000 && evs && !noted && !(a._reverted && now - a._reverted < 8000) && (stopped || st === 'waiting') ? '<div class="msg note">⎿ Interrupted</div>' : '';
-    const tail = (evs ? stopNote + pendingHtml(id, evs, busy) + liveHtml(a, st, evs, doneBy, now) + btwHtml(id) + (busy || st === 'question' || st === 'permission' || (pending.get(id) || []).length ? '' : qrHtml(id, evs)) : ''); // queued text waits above the spinner or an open question, as in the CLI
+    // No suggestion under a card waiting on you (one read off the screen, too): its click would type into that dialog.
+    const live = evs ? liveHtml(a, st, evs, doneBy, now) : '';
+    const tail = (evs ? stopNote + pendingHtml(id, evs, busy) + live + btwHtml(id) + (busy || st === 'question' || st === 'permission' || /class="card (perm|ask)/.test(live) || (pending.get(id) || []).length ? '' : qrHtml(id, evs)) : ''); // queued text waits above the spinner or an open question, as in the CLI
     // The CLI's last turn line ends "· 1 shell still running" while background work outlives the turn.
     if (list && !busy && (dockCount.shells || dockCount.agents || dockCount.monitors)) {
       const k = list.length - 1, { agents: na, shells: ns, monitors: nm } = dockCount;
@@ -1718,7 +1720,8 @@
     if (bt && selectedId != null) { keys(['']); bt.closest('.card')?.classList.add('leaving'); setTimeout(rerender, 300); return; }
     const k = e.target.closest('[data-keys]'); // permission card: the same keys the terminal menu takes
     // Only while it still waits: a second click, or a card answered in the terminal, never types into a live prompt.
-    if (k && selectedId != null) { if (stillWaiting(selectedId) && menuUp(selectedId)) { keys([k.dataset.keys === 'esc' ? '\x1b' : k.dataset.keys]); answered(k); } return; }
+    // The card can come from the screen alone (a sub-agent's dialog main didn't flag), so the menu live on screen counts too.
+    if (k && selectedId != null) { if ((stillWaiting(selectedId) || screenAsk(selectedId).dialog) && !k.closest('.picked-card') && menuUp(selectedId)) { keys([k.dataset.keys === 'esc' ? '\x1b' : k.dataset.keys]); answered(k); } return; }
     const rw = e.target.closest('[data-rw], [data-rwx]'); // rewind card: a point, or Cancel (Esc, as in the CLI)
     if (rw && selectedId != null) { if (rw.dataset.rwx) { keys(['\x1b']); setTimeout(rerender, 300); } else rewindPick(+rw.dataset.rw); return; }
     const tab = e.target.closest('.ask-tabs [data-tab]'); // another of its questions

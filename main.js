@@ -1115,8 +1115,8 @@ function watchScreen(id, d) {
   // Live turn timer on screen: the turn is running even if the transcript is quiet (a long
   // tool call is written only once the model finishes generating it) — the watchdog waits.
   if (liveTurnIn(text)) a.liveTurnAt = Date.now();
+  a._screenTail = ((a._screenTail || '') + text).slice(-3000); // kept while flagged too: readLines asks if the dialog is still up
   if (a.ptyPerm) return;
-  a._screenTail = ((a._screenTail || '') + text).slice(-3000);
   // Judge the screen, not the stream: a /resume or resize redraw replays old dialogs. Check every
   // 0.4 s while output flows; a dialog counts when two checks in a row see it at the bottom.
   if (!a._screenTimer) a._screenTimer = setTimeout(() => flagDialog(id), 400);
@@ -1131,11 +1131,27 @@ function flagDialog(id) {
   if (kind && !confirmed) a._screenTimer = setTimeout(() => flagDialog(id), 400); // look again even if output stopped
   if (!confirmed) return;
   const ask = kind === 'ask';
-  a._screenTail = ''; a._dialogSeen = null;
+  a._dialogSeen = null;
   a.ptyPerm = kind; a.permSent = true;
+  showPtyPerm(id, a);
+  notifyPermission(id, a);
+}
+// The flagged dialog as a waiting tool in the renderer (again after a toolsClear wiped it).
+function showPtyPerm(id, a) {
+  const ask = a.ptyPerm === 'ask';
   send({ type: 'toolStart', id, toolId: PTY_PERM_TOOL, status: ask ? 'Waiting for your answer' : 'Waiting for your permission', name: ask ? 'AskUserQuestion' : 'Permission' });
   send({ type: 'perm', id, ask });
-  notifyPermission(id, a);
+}
+// A flagged screen dialog the transcript moved past: cleared once it is gone from the bottom of the screen.
+function recheckPtyPerm(id) {
+  const a = agents.get(id); if (!a || a._ptyRecheck) return;
+  a._ptyRecheck = setTimeout(() => {
+    a._ptyRecheck = null;
+    if (!a.ptyPerm) return;
+    if (dialogAtEnd(a._screenTail)) return recheckPtyPerm(id);
+    clearPtyPerm(id, a);
+    if (a.permSent) { a.permSent = false; send({ type: 'permClear', id }); }
+  }, 1500);
 }
 function clearPtyPerm(id, a) {
   if (!a?.ptyPerm) return;
@@ -2403,7 +2419,11 @@ function readLines(id) {
     if (a.crashed && lines.some(timelineCore.isLiveLine)) { a.crashed = false; send({ type: 'crashCleared', id }); } // it's writing again: resumed (the window kept "Crashed — auto-resuming" after a restart)
     // Only turn progress ends a pending ask/permission — queued notifications, attachments etc. do not
     // Another subagent's progress isn't an answer to the dialog on screen (answering it goes through handleTermInput).
-    if (!a.askIds?.size && lines.some(l => movesTurn(l) && !(a.ptyPerm && /"type":"progress"/.test(l)))) { clrTimer(id, permTimers); clearPtyPerm(id, a); if (a.permSent) { a.permSent = false; logToRenderer(`[ASKDBG] agent ${id}: batch of ${lines.length} line(s) cleared perm at ${new Date().toISOString()} :: ${lines.filter(l=>l.trim()).map(l=>{try{const r=JSON.parse(l);const c=r.message?.content;return r.type+(Array.isArray(c)?'['+c.map(b=>b.name||b.type).join(',')+']':'');}catch{return 'unparsed';}}).join(' | ')}`); send({ type: 'permClear', id }); } }
+    // A dialog still at the bottom of the screen isn't answered by the main thread moving on: a background sub-agent's
+    // prompt stays up while the main turn writes its reply and ends. Look again once the screen has settled.
+    const moved = !a.askIds?.size && lines.some(l => movesTurn(l) && !(a.ptyPerm && /"type":"progress"/.test(l)));
+    if (moved && a.ptyPerm && dialogAtEnd(a._screenTail)) recheckPtyPerm(id);
+    else if (moved) { clrTimer(id, permTimers); clearPtyPerm(id, a); if (a.permSent) { a.permSent = false; logToRenderer(`[ASKDBG] agent ${id}: batch of ${lines.length} line(s) cleared perm at ${new Date().toISOString()} :: ${lines.filter(l=>l.trim()).map(l=>{try{const r=JSON.parse(l);const c=r.message?.content;return r.type+(Array.isArray(c)?'['+c.map(b=>b.name||b.type).join(',')+']':'');}catch{return 'unparsed';}}).join(' | ')}`); send({ type: 'permClear', id }); } }
     for (const line of lines) { if (line.trim()) parseLine(id, line); }
   } catch (e) { logToRenderer(`[readLines] Agent ${id} error: ${e.message} — file: ${a.jsonlFile}`); }
 }
@@ -2541,8 +2561,10 @@ function parseLine(id, line) {
       a.askIds?.clear();
       a.stats.lastTurnAt = Date.parse(r.timestamp) || Date.now(); // "Stale" filter
       send({ type: 'stats', id, stats: a.stats });
-      if (a.toolIds.size > 0) { a.toolIds.clear(); a.toolStatuses.clear(); a.toolNames.clear(); a.subToolIds.clear(); a.subToolNames.clear(); send({ type: 'toolsClear', id }); }
-      a.isWaiting = true; a.permSent = false; a.hadTools = false; a.turnTools = 0; a.crashCount = 0; a.spinnerText = ''; a.peerAutoSends = 0;
+      if (a.toolIds.size > 0) { a.toolIds.clear(); a.toolStatuses.clear(); a.toolNames.clear(); a.subToolIds.clear(); a.subToolNames.clear(); send({ type: 'toolsClear', id }); if (a.ptyPerm) showPtyPerm(id, a); }
+      a.isWaiting = true; a.permSent = !!a.ptyPerm; a.hadTools = false; a.turnTools = 0; a.crashCount = 0; a.peerAutoSends = 0; // a sub-agent's dialog on screen outlives the turn
+      // The renderer drops its verb only on 'waiting'; with background agents still running the status stays active.
+      if (a.spinnerText) { a.spinnerText = ''; send({ type: 'spinnerText', id, text: '' }); }
       // Orphaned process finished its turn — safe to spawn a real terminal now
       if (a.orphanAlive) {
         a.orphanAlive = false;

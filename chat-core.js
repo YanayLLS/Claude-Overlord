@@ -432,7 +432,22 @@ function screenPermRows(rows) {
   for (let k = rows.length - 1; k >= 0 && k >= rows.length - 14; k--) if (/Do\s+you\s+want\s+to\b.*\?/.test(rows[k])) { q = k; break; }
   if (q < 0 || rows.slice(q).some(r => /Enter\s+to\s+select/.test(r))) return null;
   let top = q - 1; while (top >= 0 && !/^\s*─{10,}/.test(rows[top])) top--; // ponytail: a long command can fill the screen; the rule is the dialog's top
-  const body = rows.slice(top + 1, q).map(r => r.replace(/╌{3,}/g, '').replace(/^ /, '').replace(/\s+$/, '')).filter(r => r.trim() && !/^[\s─│]*$/.test(r) && !/^\s*Tip:/.test(r));
+  const raw = rows.slice(top + 1, q).map(r => r.replace(/^ /, '').replace(/\s+$/, ''));
+  // The CLI wraps a quoted block (│ command, │ warning) at its width, mid-word when a word is longer than a row: those rows
+  // are one line again. A row is a wrap when it reaches that width (then the next one goes on without a space) or when
+  // the next row's first word wouldn't have fit on it. The widest │ row is the width; a short block has none.
+  const bar = /^\s*│\s?(.*)$/, width = Math.max(0, ...raw.filter(r => bar.test(r)).map(r => r.length));
+  const body = []; let open = -1, prevLen = 0;
+  for (const r of raw) {
+    if (/^\s*╌{3,}\s*$/.test(r)) { if (body.length && body[body.length - 1] !== '') body.push(''); open = -1; continue; } // the CLI's dotted divider
+    const t = r.replace(/╌{3,}/g, '');
+    if (!t.trim() || /^[\s─│]*$/.test(t) || /^\s*Tip:/.test(t)) continue;
+    const m = bar.exec(t), next = m && m[1].trim();
+    if (m && open >= 0 && width >= 60 && (prevLen >= width || prevLen + 1 + next.split(/\s/)[0].length > width)) body[open] += (prevLen >= width ? '' : ' ') + next;
+    else { body.push(t); open = m ? body.length - 1 : -1; }
+    prevLen = t.length;
+  }
+  while (body.length && body[body.length - 1] === '') body.pop();
   return { question: rows[q].replace(/^[\s─━]+/, '').trim(), body }; // the dialog's top rule, wrapped onto the question's row, isn't part of it
 }
 // A dialog the CLI draws without numbers (the folder trust check, /login), read off the bottom of its screen: its
