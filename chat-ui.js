@@ -1427,7 +1427,8 @@
       const ph = sg ? sg + '  (Tab)' : locked ? 'Answer above' : /class="card (perm|ask)/.test(tail) ? 'Tell Claude instead…' : evs && !evs.length ? 'Ask Claude…' : declinedLast ? 'What should Claude do instead?' : 'Reply…';
       if (box && box.placeholder !== ph) { box.dataset.sugg = sg; box.placeholder = ph; } }
     drawDock(); applyAskHover(); keepAskInput(); // a hovered option keeps its preview through redraws, a typed answer its text
-    const lr = tailEl.querySelector('.live-reply'); if (lr) { const t = busy ? screenReply(id, evs) : ''; if (lr._t !== t) { lr._t = t; lr.textContent = t; lr.hidden = !t; } }
+    const lr = tailEl.querySelector('.live-reply'); if (lr) { const t = busy ? screenReply(id, evs) : ''; if (lr._t !== t) { lr._t = t; lr.textContent = t; lr.hidden = !t; }
+      const q = tailEl.querySelector(':scope > .msg.user.pending'); if (q && (q.compareDocumentPosition(lr) & Node.DOCUMENT_POSITION_FOLLOWING)) tailEl.insertBefore(lr, q); } // the reply sits above the messages queued after it, as in the terminal
     announce(st === 'question' ? 'The agent has a question' : st === 'permission' ? 'The agent needs approval' : busy ? 'The agent is working' : a.crashed === 'fatal' ? 'The agent stopped' : 'The agent is done');
     prevBusy.set(id, busy);
     // The working line's elapsed time ticks once a second while the agent works and the view is open.
