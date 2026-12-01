@@ -310,7 +310,7 @@
     }
     else if (ev.type === 'apierror') { // overload, login trouble: a card that says so, with Retry
       const limit = /limit|rate/i.test(ev.kind + ' ' + ev.text);
-      h = `<div class="msg apierr" data-i="${i}"><div class="card err" role="alert">${'<div class="card-h">' + ICON.alert}<span>${limit ? 'Usage limit reached' : 'Request failed'}</span></div><p>${escH(ev.text)}</p><div class="btns"><button type="button" data-act="retry">Retry</button></div></div></div>`;
+      h = `<div class="msg apierr" data-i="${i}"><div class="card err" role="alert">${'<div class="card-h">' + ICON.alert}<span>${limit ? 'Usage limit reached' : 'Request failed'}</span></div><p>${escH(ev.text)}</p><div class="btns">${/\/login|authentication/i.test(ev.kind + ' ' + ev.text) ? '<button type="button" class="primary" data-act="switch-acct">Log in</button>' : ''}<button type="button" data-act="retry">Retry</button></div></div></div>`; // login expired: Log in runs the CLI's /login, whose card opens the browser
     }
     else h = '';
     if (mdReady || ev.type !== 'text') cache.set(ev, [i, h]);
