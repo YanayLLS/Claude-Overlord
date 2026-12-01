@@ -10,7 +10,8 @@ module.exports = async ({ inject, js, shot, wait }) => {
     pr(2072, 'feat: feedback console log', { checks: 'fail', failed: 2, autoPhase: 'fixing' }),
     pr(2073, 'fix: flow runner keeps focus', { checks: 'pass', autoPhase: 'green' }),
     pr(2074, 'chore: bump deps', { checks: 'pending', autoMerge: false }),
-    pr(2075, 'fix: approved and kept green', { checks: 'pass', mergeState: 'CLEAN', reviewDecision: 'APPROVED', approvedBy: ['maya-r'], autoPhase: 'green' }),
+    pr(2589, 'chore(merge): align dev with alpha', { headRef: 'alpha', checks: 'pass', mergeState: 'BEHIND', behindBy: 8, autoPhase: 'behind' }),
+    pr(2075,'fix: approved and kept green', { checks: 'pass', mergeState: 'CLEAN', reviewDecision: 'APPROVED', approvedBy: ['maya-r'], autoPhase: 'green' }),
   ];
   const show = async (name, noMerge) => {
     await inject({ type: 'settings', settings: { prAutoNoMerge: noMerge, prAutoMergeAlways: false } });

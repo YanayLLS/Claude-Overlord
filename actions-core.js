@@ -127,13 +127,17 @@ const ENV_BRANCH = /^(dev|develop|alpha|staging|master|main|production|prod(-.*)
 // failed logs, fix or rerun, push to the PR, watch — until green.
 // What an armed "Fix & merge" PR is doing now (main.js runAutoMerge acts on the same states; the row shows this).
 // ctx: fixing (a fixer agent is alive), fixFailed (it couldn't start), merging, held (a teammate's hold on the base),
-// keepGreen (fix only, never update or merge: green is the end).
+// keepGreen (fix and update, never merge: green and mergeable is the end).
+// A head that is an env branch (alpha → dev) is never updated: that would merge the base into it ('behind').
 function autoPhase(p, ctx) {
   const red = p.checks === 'fail' || p.mergeable === 'CONFLICTING' || p.mergeState === 'DIRTY';
   if (red) return ctx.fixFailed ? 'stuck' : ctx.fixing ? 'fixing' : 'waiting';
-  if (ctx.keepGreen) return p.checks === 'pass' || p.checks === 'none' ? 'green' : 'waiting';
   if (ctx.merging) return 'merging';
-  if (p.mergeState === 'BEHIND') return 'updating';
+  if (p.mergeState === 'BEHIND') return ENV_BRANCH.test(p.headRef || '') ? 'behind' : 'updating';
+  if (ctx.keepGreen) {
+    if (p.checks !== 'pass' && p.checks !== 'none') return 'waiting';
+    return p.mergeState === 'BLOCKED' ? 'review' : 'green';
+  }
   if (p.checks === 'pass' || p.checks === 'none') {
     if (ctx.held) return 'held';
     if (p.mergeState === 'BLOCKED') return 'review';
@@ -206,5 +210,5 @@ function prClaim(claims, key, session, live) { // → { ok } or { ok: false, own
 function prRelease(claims, key, session) { if (claims[key] && claims[key].session === session) { delete claims[key]; return true; } return false; }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { autoPhase, prClaimKey, prOwner, prClaim, prRelease, parseWorkflowInput, runState, actionsRollup, nextPollDelay, diffNewFailures, groupRunsByRepo, fixRunPlan, fixPrPlan, REPO_RE };
+  module.exports = { autoPhase, prClaimKey, prOwner, prClaim, prRelease, parseWorkflowInput, runState, actionsRollup, nextPollDelay, diffNewFailures, groupRunsByRepo, fixRunPlan, fixPrPlan, REPO_RE, ENV_BRANCH };
 }

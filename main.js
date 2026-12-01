@@ -3145,7 +3145,7 @@ function runAutoMerge(prs, failedRepos = []) {
         .catch(e => { autoFixAgents.delete(url); send({ type: 'toast', text: `Auto-fix ${name} failed: ${e.message || e}` }); });
       continue;
     }
-    if (settings.prAutoNoMerge) continue; // panel's Merge toggle off: keep it green, never touch the branch or merge
+    if (p.mergeState === 'BEHIND' && ENV_BRANCH.test(p.headRef || '')) continue; // alpha → dev: updating would merge dev into alpha (row: "Behind")
     if (p.mergeState === 'BEHIND' && autoUpdatedSha.get(url) !== p.headSha) {
       autoUpdatedSha.set(url, p.headSha);
       execFile('gh', ['pr', 'update-branch', url], { timeout: 30000, windowsHide: true, shell: process.platform === 'win32' }, (err, _o, stderr) => {
@@ -3153,6 +3153,7 @@ function runAutoMerge(prs, failedRepos = []) {
       });
       continue;
     }
+    if (settings.prAutoNoMerge) continue; // panel's Merge switch off: kept green and up to date, never merged
     const green = (p.checks === 'pass' || p.checks === 'none') && ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(p.mergeState); // UNSTABLE: an older run of a now-green check still counts on GitHub; the panel calls it mergeable too
     if (!green || releases.holdOn(p.repo, p.baseRef) || busy.has(baseOf(p))) continue;
     busy.add(baseOf(p));
@@ -3361,7 +3362,7 @@ function armPrTimer() {
 }
 
 // ── GitHub Actions tracking ───────────────────────────
-const { runState, nextPollDelay, diffNewFailures, fixRunPlan, fixPrPlan, autoPhase, prClaimKey, prOwner, prClaim, prRelease, REPO_RE: WF_REPO_RE } = require('./actions-core');
+const { runState, nextPollDelay, diffNewFailures, fixRunPlan, fixPrPlan, autoPhase, ENV_BRANCH, prClaimKey, prOwner, prClaim, prRelease, REPO_RE: WF_REPO_RE } = require('./actions-core');
 const { git: gitIn, checkoutInfo, aheadOf, aheadSummary } = require('./branch-ahead');
 const WF_FILE_RE = /^[\w.-]+\.ya?ml$/i;
 let actionsTimer = null;
