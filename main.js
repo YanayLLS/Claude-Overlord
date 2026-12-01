@@ -4115,6 +4115,8 @@ function refreshAuthStatus(force) {
       if (!err) {
         try {
           _cachedAuthStatus = JSON.parse(stdout.trim());
+          const data = loadAccounts(), real = !credGuard && acctCore.realActive(data, _cachedAuthStatus.email);
+          if (real) { flog('active login is really', real, 'not', data.activeLabel); data.activeLabel = real; saveAccountsFile(data); }
           send({ type: 'accountInfo', ...getCurrentAccountInfo() });
         } catch {}
       }
@@ -4357,6 +4359,7 @@ async function accountUsage(label) {
 // no tokens spent — what Claude Code's /usage screen reads). It is undocumented, so any failure
 // falls back to the 1-token header probe below, which only sees the buckets of the model it calls.
 let usageEndpointFailed = false; // log the fallback once, not every poll
+let _usageKey = null; // CLI token of the last usage read
 function fetchUsage() {
   if (usageInFlight) return;
   const apiKey = getApiKey();
@@ -4365,6 +4368,7 @@ function fetchUsage() {
     return;
   }
   usageInFlight = true;
+  if (apiKey !== _usageKey) { if (_usageKey) refreshAuthStatus(true); _usageKey = apiKey; } // the CLI's login changed under us
   requestOauthUsage(apiKey).then((usage) => {
     usageInFlight = false;
     usage.fetchedAt = Date.now();
