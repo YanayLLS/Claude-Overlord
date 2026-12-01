@@ -81,3 +81,12 @@ test('a plan waiting for approval is a live question (its footer is ctrl+g, not 
   assert.strictEqual(dialogAtEnd(plan.replace(/\s/g, '')), 'ask', 'spaces drawn as cursor moves');
   assert.strictEqual(dialogAtEnd(plan + ' ────── ❯ ────── ⏵⏵ auto mode on (shift+tab to cycle)'), null);
 });
+
+test('the directory-trust prompt (a Bash cd into a new folder, /add-dir) waits on the user: a permission', () => {
+  const { dialogAtEnd } = require('./ask-core');
+  const add = ' Adding a new directory: C:/Users/me/wt/web/x This session hasn\'t worked here before. Is this a directory you created or one you trust? Claude Code\'ll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run commands, and so can the git settings of its repository. Your answer holds for this session. Starting Claude Code in this directory and trusting it there lasts, and covers its whole repository or everything below it. Security guide > No, exit   Yes, add it Esc to exit · To add it, press ↓ to Yes, then Enter';
+  assert.strictEqual(dialogAtEnd(add), 'perm');
+  assert.strictEqual(dialogAtEnd(add.replace(/\s/g, '')), 'perm', 'spaces drawn as cursor moves');
+  assert.strictEqual(dialogAtEnd(' Accessing workspace: C:/p Quick safety check: Is this a project you created or one you trust? Security guide ❯ No, exit   Yes, I trust this folder Enter to confirm · Esc to cancel'), 'perm');
+  assert.strictEqual(dialogAtEnd(add + ' ────── ❯ ────── ⏵⏵ auto mode on (shift+tab to cycle)'), null);
+});

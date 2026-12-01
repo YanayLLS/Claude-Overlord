@@ -809,6 +809,21 @@ body:not(.world-on) #world-raids { display: none; } /* raids are part of the Wor
 #pr-dropdown .pr-am svg { flex: none; }
 #pr-dropdown .pr-am.pr-am-all { width: auto; margin-right: 4px; }
 #pr-dropdown .pr-am-all em { font-style: normal; font-weight: 500; opacity: .7; }
+#pr-dropdown .pr-am-always { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 4px; margin-right: 4px; border-radius: var(--r-sm);
+  color: #89b4fa; font-weight: 600; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(137,180,250,.45); }
+#pr-dropdown .pr-am-always:has(input:checked) { background: rgba(137,180,250,.16); box-shadow: inset 0 0 0 1px #89b4fa; }
+#pr-dropdown .pr-am-always input { margin: 0; accent-color: #89b4fa; cursor: pointer; }
+#pr-dropdown .pr-am-always svg { flex: none; width: 12px; height: 12px; }
+/* Always + its Merge switch read as one control */
+#pr-dropdown .pr-am-grp { display: inline-flex; margin-right: 4px; }
+#pr-dropdown .pr-am-grp .pr-am-always { margin-right: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); }
+#pr-dropdown .pr-am-mode { position: relative; width: 26px; height: 22px; padding: 0; margin-left: -1px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  color: #89b4fa; background: none; border: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; box-shadow: inset 0 0 0 1px rgba(137,180,250,.45); }
+#pr-dropdown .pr-am-mode[aria-pressed="true"] { background: rgba(137,180,250,.16); }
+#pr-dropdown .pr-am-mode[aria-pressed="false"] { color: var(--subtext); }
+#pr-dropdown .pr-am-mode[aria-pressed="false"]::after { content: ''; position: absolute; width: 15px; height: 1.5px; background: currentColor; transform: rotate(-45deg); }
+#pr-dropdown .pr-am-mode:hover { background: rgba(137,180,250,.22); }
+#pr-dropdown .pr-am-mode:focus-visible { outline: 2px solid #89b4fa; outline-offset: 1px; }
 #pr-dropdown .pr-am :focus-visible, #pr-dropdown button.pr-am:focus-visible, #pr-dropdown .pr-am-ic:focus-visible { outline: 2px solid #89b4fa; outline-offset: 1px; }
 /* Undo: the bar drains over the 8s it stays */
 #pr-dropdown .pr-am.undo { overflow: hidden; box-shadow: inset 0 0 0 1px rgba(137,180,250,.35); }
@@ -821,6 +836,8 @@ body:not(.world-on) #world-raids { display: none; } /* raids are part of the Wor
 /* waiting on someone else: nothing for you to do, so it stays quiet; only the icon keeps the yellow */
 #pr-dropdown .pr-am.armed.l-y { --c: var(--subtext); --bg: rgba(249,226,175,.07); --bd: transparent; --dv: var(--border); }
 #pr-dropdown .pr-am.armed.l-y .st svg { color: var(--yellow, #f9e2af); }
+/* kept green, won't merge: done, so quiet; a green check */
+#pr-dropdown .pr-am.armed.l-g { --c: var(--green, #a6e3a1); --bg: rgba(166,227,161,.1); --bd: transparent; --dv: var(--border); }
 #pr-dropdown .pr-am.armed.l-act { --c: #11111b; --bg: var(--yellow, #f9e2af); --bd: var(--yellow, #f9e2af); --dv: rgba(17,17,27,.28); font-weight: 700; }
 #pr-dropdown .pr-am .st { flex: 1; min-width: 0; height: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 2px 0 4px;
   font: inherit; color: inherit; background: none; border: 0; white-space: nowrap; }
@@ -843,6 +860,8 @@ body:not(.world-on) #world-raids { display: none; } /* raids are part of the Wor
 #pr-dropdown .pr-am-ic { flex: none; width: 30px; padding: 0; margin: 0; gap: 4px; border-radius: 0; display: inline-flex; align-items: center; justify-content: center;
   background: rgba(137,180,250,.16); color: #89b4fa; font-weight: 600; }
 #pr-dropdown .pr-am-ic:hover { background: rgba(137,180,250,.14); }
+#pr-dropdown .pr-am-ic.on { color: var(--green, #a6e3a1); background: rgba(166,227,161,.1); }
+#pr-dropdown .pr-am-ic.on:hover { color: var(--red, #f38ba8); background: rgba(243,139,168,.15); }
 @keyframes pr-am-in { from { transform: scale(.94); } to { transform: none; } }
 @keyframes pr-am-spin { to { transform: rotate(360deg); } }
 @keyframes pr-am-drain { to { transform: scaleX(0); } }

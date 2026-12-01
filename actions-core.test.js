@@ -201,6 +201,16 @@ const { fixPrPlan } = require('./actions-core');
   assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'BLOCKED' }, {}), 'review');
   assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'CLEAN' }, { held: true }), 'held');
   assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'CLEAN' }, { merging: true }), 'merging');
+  // keep green (no merge): red still gets fixed; green is the end, whatever review/behind/hold says
+  const k = { keepGreen: true };
+  assert.strictEqual(autoPhase({ ...p, checks: 'fail' }, { ...k, fixing: true }), 'fixing');
+  assert.strictEqual(autoPhase(p, k), 'waiting');
+  assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'CLEAN' }, { ...k, held: true }), 'green'); // a hold only stops merges
+  assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'BLOCKED' }, k), 'review'); // green but GitHub won't merge it: say why
+  assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'BEHIND', headRef: 'feat-x' }, k), 'updating');
+  // an env branch as head (alpha → dev) is never updated: that would merge dev into alpha
+  assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'BEHIND', headRef: 'alpha' }, k), 'behind');
+  assert.strictEqual(autoPhase({ ...p, checks: 'pass', mergeState: 'BEHIND', headRef: 'alpha' }, {}), 'behind');
 }
 console.log('autoPhase ok');
 

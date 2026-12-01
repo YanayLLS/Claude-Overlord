@@ -111,6 +111,14 @@ test('liveReply: the reply being written, read off the CLI screen above its spin
   assert.strictEqual(liveReply(['● old answer', '', '✻ Brewed for 2s · done 2:52 PM', '', '✶ Thinking… (7s · esc to interrupt)']), '');
   // a running call's ● blinks off: its rows are still a call, not part of the text above (it flickered in and out)
   assert.strictEqual(liveReply(['● Checking it on a real card.', '', '  Bash(cd /c/Work)', '  ⎿  Running… (48s)', '', '✻ Sketching… (1m · esc to interrupt)']), '');
+  // a message you typed while it works waits under the reply ("> text" / "⎿ Queued · …"): it is not the latest prompt,
+  // the reply above it is still this turn's (the chat hid it until the turn ended)
+  const queued = ['> you working/', '', '● Yes. Writing the full file now.', '', '> you working?', '  ⎿  Queued · ctrl+x ctrl+s to send now', '', '✶ Ruminating… (17s · ↓ 1.1k tokens)', '  ⎿  Tip: Run /install-slack-app to use Claude in Slack'];
+  assert.strictEqual(liveReply(queued), 'Yes. Writing the full file now.');
+  // several queued, one wrapped over two rows
+  assert.strictEqual(liveReply(['❯ go', '', '● On it.', '', '❯ first', '❯ a long one that the', '  terminal wrapped', '  ⎿  Queued · ctrl+x ctrl+s to send now', '', '✶ Ruminating… (3s)']), 'On it.');
+  // queued before any reply this turn: still nothing to preview
+  assert.strictEqual(liveReply(['● old answer', '', '> next question', '', '> also this', '  ⎿  Queued · ctrl+x ctrl+s to send now', '', '✶ Pondering… (2s)']), '');
 });
 
 test('screenDialog: a CLI dialog (rewind, /config, /model…) is up when its "Esc to …" footer is at the bottom', () => {
@@ -264,6 +272,10 @@ test('screenChoice: the CLI\'s unnumbered dialogs (folder trust, /login) as a ti
   const login = ['─'.repeat(60), '  Login', '', '  · Opening browser to sign in…', '', '  Esc to cancel'];
   assert.deepStrictEqual(screenChoice(login), { title: 'Login', lines: ['Opening browser to sign in…'], options: [], focus: -1 });
   assert.strictEqual(screenChoice(['❯ 1. Yes', '  2. No', 'Esc to cancel']), null); // numbered: the question card's
+  // 2026-11-30: a Bash cd into a new folder mid-turn ("Adding a new directory … > No, exit / Yes, add it") showed a generic
+  // Allow / Always allow card whose number keys the unnumbered menu ignores.
+  const add = ['─'.repeat(60), ' Adding a new directory:', '', ' C:/Users/me/wt/web/x', '', " This session hasn't worked here before. Is this a directory you created or one you trust?", " Claude Code'll be able to read, edit, and execute files here.", '', ' Security guide', '', ' > No, exit', '   Yes, add it', '', ' Enter to confirm · Esc to cancel'];
+  assert.deepStrictEqual(screenChoice(add), { title: 'Add this directory?', lines: ['C:/Users/me/wt/web/x'], options: ['No, exit', 'Yes, add it'], focus: 0 });
   assert.strictEqual(screenChoice(['some reply', '─'.repeat(60), '❯ ', '─'.repeat(60), '  ? for shortcuts']), null); // the idle prompt box
 });
 
@@ -349,4 +361,57 @@ test('screenBtw: during a turn its footer sits above the prompt box; a link cut 
   const htt = ['  /btw l', '    - Offscreen Rendering tutorial (htt', '      ps://www.electronjs.org/docs/late', '      st/tutorial/offscreen-rendering):', '      explains the paint event.', '  Esc to close'];
   assert.strictEqual(screenBtw(htt).answer, '- Offscreen Rendering tutorial (https://www.electronjs.org/docs/latest/tutorial/offscreen-rendering): explains the paint event.');
   assert.strictEqual(screenBtw(['  /btw x', '    answer', '  something else']), null); // no footer: not the panel
+});
+
+test('after a compaction, restored files and skills fold under its divider; running tasks and notices stay lines', () => {
+  const { compactRun } = require('./chat-core');
+  const evs = [{ type: 'compact' }, { type: 'note', kind: 'sub', text: 'Read a.js (3 lines)' }, { type: 'note', text: 'Task "Serve on 5200" still running in background' }, { type: 'mode' }, { type: 'note', kind: 'sub', text: 'Skills restored (improve)' }, { type: 'note', text: 'Compacted while idle, before the prompt cache expired · turn off with …' }, { type: 'user', text: 'hi' }, { type: 'note', text: 'later' }];
+  assert.deepStrictEqual(compactRun(evs, 0), { fold: [1, 4], keep: [2, 5] });
+});
+
+test('a stopped background shell is over: TaskStop writes no task-notification', () => {
+  const { bgEnded } = require('./chat-core');
+  const evs = [
+    { type: 'tool', name: 'Bash', toolId: 't1' }, { type: 'tool', name: 'Bash', toolId: 't2' },
+    { type: 'tool', name: 'TaskStop', toolId: 's1' }, { type: 'bgdone', taskId: 'b3', status: 'completed' },
+  ];
+  const doneBy = new Map([['s1', { text: '{"message":"Successfully stopped task: b1 (node dev.mjs)","task_id":"b1"}' }]]);
+  assert.deepStrictEqual([...bgEnded(evs, doneBy)].sort(), ['b1', 'b3']);
+  assert.strictEqual(bgEnded([{ type: 'tool', name: 'TaskStop', toolId: 'x' }], new Map([['x', { text: 'No task found', err: true }]])).size, 0);
+});
+
+test('the working line counts tokens written this turn off the transcript, each reply once', () => {
+  const { turnOutTokens } = require('./chat-core');
+  const evs = [
+    { type: 'prompt', text: 'old' }, { type: 'text', u: { id: 'm0', o: 900 } },
+    { type: 'prompt', text: 'fix it' },
+    { type: 'text', u: { id: 'm1', o: 1200 } }, { type: 'tool', u: { id: 'm1', o: 1200 } }, // same reply, two records
+    { type: 'tool', u: { id: 'm2', o: 2600 } },
+  ];
+  assert.strictEqual(turnOutTokens(evs), 3800);
+  assert.strictEqual(turnOutTokens([...evs, { type: 'bgdone', taskId: 'x' }, { type: 'text', u: { id: 'm3', o: 50 } }]), 50); // a wake-up starts a turn
+  assert.strictEqual(turnOutTokens([]), 0);
+});
+
+test('a command the CLI runs at once mid-turn is not left waiting as queued', () => {
+  const { runsAtOnce } = require('./chat-core');
+  assert.ok(runsAtOnce('/model'));
+  assert.ok(runsAtOnce('/model claude-opus-5-5'));
+  assert.ok(runsAtOnce('/btw why?'));
+  assert.ok(!runsAtOnce('/improve the modal'));
+  assert.ok(!runsAtOnce('/modelling'));
+  assert.ok(!runsAtOnce('fix the /model bug'));
+});
+
+test('a menu option wrapped beside a preview keeps its whole label', () => {
+  const { optLine } = require('./chat-core');
+  assert.deepStrictEqual(optLine({ label: 'C. Side panel beside the', desc: '' }, 'list', true), { label: 'C. Side panel beside the list', desc: '' });
+  assert.deepStrictEqual(optLine({ label: 'A. Fast', desc: '' }, '(Recommended)', false), { label: 'A. Fast (Recommended)', desc: '' });
+  assert.deepStrictEqual(optLine({ label: 'A. Fast', desc: '' }, 'Ships today', false), { label: 'A. Fast', desc: 'Ships today' });
+});
+
+test('a Monitor event (no <status>) does not end the watch; its final notice does', () => {
+  const { bgEnded } = require('./chat-core');
+  assert.strictEqual(bgEnded([{ type: 'bgdone', taskId: 'm1', status: '', text: 'Monitor event: "x"' }], new Map()).size, 0);
+  assert.deepStrictEqual([...bgEnded([{ type: 'bgdone', taskId: 'm1', status: 'completed' }], new Map())], ['m1']);
 });

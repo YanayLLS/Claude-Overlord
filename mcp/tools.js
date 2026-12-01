@@ -59,6 +59,8 @@ const PR_SCHEMAS = [
     inputSchema: { type: 'object', properties: { pr: str('The PR url, or owner/repo#number') }, required: ['pr'] } },
   { name: 'pr_fix', description: 'Send a new agent to fix a PR\'s failing checks or conflicts, as the row\'s Fix button. If an agent already holds the PR, that one is named instead.',
     inputSchema: { type: 'object', properties: { pr: str('The PR url, or owner/repo#number') }, required: ['pr'] } },
+  { name: 'pr_watch_repos', description: 'The repos whose PRs Overlord watches (its PRs panel and PR settings). Add or remove repos, or pass neither to read the list. Release repos are watched for the whole team and cannot be removed.',
+    inputSchema: { type: 'object', properties: { add: { type: 'array', items: { type: 'string' }, description: 'owner/name repos to start watching' }, remove: { type: 'array', items: { type: 'string' }, description: 'owner/name repos to stop watching' } } } },
   { name: 'pr_hide', description: 'Archive, mute or snooze a PR in Overlord\'s PRs panel (GitHub is untouched). undo shows it again.',
     inputSchema: { type: 'object', properties: { pr: str('The PR url, or owner/repo#number'), how: { type: 'string', enum: ['archive', 'mute', 'snooze'] }, undo: { type: 'boolean' }, hours: { type: 'number', description: 'Snooze length, default 24' } }, required: ['pr', 'how'] } },
 ];
@@ -72,6 +74,8 @@ const RELEASE_SCHEMAS = [
     inputSchema: { type: 'object', properties: {} } },
   { name: 'release_all', description: 'Start or resume Release all for a release: merges wave by wave and waits for the deploys of each wave. It refuses an unsigned release, a hold or a red check.',
     inputSchema: { type: 'object', properties: { id: str('Release id, e.g. 2026-11-17-03 (from release_status). Omit for the current run.') } } },
+  { name: 'release_pause', description: 'Pause prod releases for the whole team until a time (no release opens by itself, none merges, signing does not start one), or resume them (on false). Only when the user asked.',
+    inputSchema: { type: 'object', properties: { on: { type: 'boolean', description: 'true pauses, false resumes' }, until: str('When the pause ends (ISO time). Default 18:00 the next day.'), note: str('Why, shown to the team') }, required: ['on'] } },
   { name: 'release_rerun_failed', description: 'Re-run every failed deploy of a release (a full re-run of each failed deploy workflow run). Then release_all with the same id picks up where it stopped once they are green.',
     inputSchema: { type: 'object', properties: { id: str('Release id') }, required: ['id'] } },
 ];
@@ -82,6 +86,7 @@ async function releaseCall(api, name, args = {}) {
     if (name === 'release_open') { await api.open(); return text('Opening the release: check release_status in a minute.'); }
     if (name === 'release_sign') { await api.sign(); return text('Signed. release_status shows the signers.'); }
     if (name === 'release_all') { api.all(args.id).catch(() => {}); return text('Release all started: follow it with release_status.'); }
+    if (name === 'release_pause') { const p = await api.pause(args.on !== false, args.until, args.note); return text(p ? `Releases paused until ${p.until}.` : 'Releases resumed.'); }
     if (name === 'release_rerun_failed') { if (!args.id) return fail('release_rerun_failed: "id" is required'); return text((await api.rerunFailed(args.id)).join(String.fromCharCode(10))); }
     return fail(`Unknown tool: ${name}`);
   } catch (e) { return fail(e && e.message ? e.message : String(e)); }
@@ -106,16 +111,18 @@ const AGENT_SCHEMAS = [
 const ACCOUNT_SCHEMAS = [
   { name: 'account_list', description: 'The Claude logins saved in Overlord, which one is the main login, and which one you run on.',
     inputSchema: { type: 'object', properties: {} } },
-  { name: 'account_switch', description: 'Switch Overlord\'s main Claude login to a saved account (account_list shows them) and run yourself on it, e.g. to publish artifacts as that account. Every agent on the main login moves to it at its next idle moment; you restart on it when this turn ends and the chat resumes, so finish your reply and continue the task after the restart. Never use /login: Overlord undoes it.',
+  { name: 'account_use', description: 'Run only this chat on a saved Claude account (account_list shows them), e.g. to publish artifacts as that account. The main login and every other agent stay as they are. You restart on it when this turn ends and the chat resumes, so finish your reply; Overlord then tells you to continue. Use this whenever only your own work needs the account. Never use /login: Overlord undoes it.',
+    inputSchema: { type: 'object', properties: { account: { type: 'string', description: 'Saved account label or email' } }, required: ['account'] } },
+  { name: 'account_switch', description: 'Switch Overlord\'s main Claude login, for the whole app, to a saved account (account_list shows them). Only for app-wide reasons, such as the main login hitting its usage limit or the user asking to switch Overlord\'s account; for your own work use account_use. Every agent on the main login moves to it at its next idle moment; you restart on it when this turn ends and the chat resumes. Never use /login: Overlord undoes it.',
     inputSchema: { type: 'object', properties: { account: { type: 'string', description: 'Saved account label or email' } }, required: ['account'] } },
 ];
 async function accountCall(accounts, agentId, name, args = {}) {
   try {
     if (!accounts) return fail('Switching accounts is unavailable.');
     if (name === 'account_list') return text(JSON.stringify(accounts.list(agentId), null, 1));
-    if (name === 'account_switch') {
-      if (typeof args.account !== 'string' || !args.account.trim()) return fail('account_switch: "account" is required');
-      return text(await accounts.switchTo(agentId, args.account.trim()));
+    if (name === 'account_switch' || name === 'account_use') {
+      if (typeof args.account !== 'string' || !args.account.trim()) return fail(`${name}: "account" is required`);
+      return text(await (name === 'account_use' ? accounts.use : accounts.switchTo)(agentId, args.account.trim()));
     }
     return fail(`Unknown tool: ${name}`);
   } catch (e) { return fail(e && e.message ? e.message : String(e)); }
@@ -147,6 +154,10 @@ async function prCall(claims, agentId, name, args = {}) {
       pr_approve: () => claims.approve(pr()),
       pr_fix: () => claims.fix(pr()),
       pr_hide: () => claims.hide(pr(), args.how, args.undo === true, args.hours),
+      pr_watch_repos: () => {
+        const list = (k) => { const v = args[k] ?? []; if (!Array.isArray(v) || v.some((r) => typeof r !== 'string')) throw new Error(`pr_watch_repos: "${k}" must be a list of owner/name repos`); return v; };
+        return claims.repos({ add: list('add'), remove: list('remove') });
+      },
     }[name];
     if (!run) return fail(`Unknown tool: ${name}`);
     const r = await run();

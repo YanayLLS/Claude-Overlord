@@ -98,7 +98,9 @@
   // @Name of one of your agents in your text: a chip; hover shows what it's on, a click opens it. (It no longer sends
   // the message to that agent: the agent it's typed to gets the mentioned one's context.)
   const MENT_ST = { active: 'Working', resuming: 'Working', settling: 'Done', waiting: 'Done', idle: 'Idle', question: 'Needs you', permission: 'Needs you' };
-  function mentionChips(html) {
+  // chip(id, agent, hue, typed) draws one; the composer's highlight layer (chat-composer.js) passes its own, which keeps the typed text.
+  const mentBtn = (id, a, hue) => '<button type="button" class="ment" style="--h:' + hue + '" data-goto-agent="' + id + '">@' + escH(a.agentName) + '</button>';
+  function mentionChips(html, chip = mentBtn) {
     const byName = new Map(); for (const [id, a] of agents) if (a.agentName && !a.archived) byName.set(a.agentName.toLowerCase(), [id, a]);
     return !byName.size ? html : html.replace(/(^|[^\w@&;])@([A-Za-z][A-Za-z0-9]*)(?![\w@])/g, (m, pre, n) => {
       const hit = byName.get(n.toLowerCase()); if (!hit) return m;
@@ -117,7 +119,7 @@
     return d.getTime();
   }
   const autoRetry = new Set(); let retryTimer = null; // "agentId:resetTime" the user asked to retry at
-  const dur = (ms) => { const s = Math.floor(ms / 1000); /* the CLI floors: 6.9 s is "6s" */ return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'; };
+  const dur = (ms) => { const s = ms < 60000 ? Math.floor(ms / 1000) : Math.round(ms / 1000); /* the CLI floors under a minute (6.9 s is "6s") and rounds above it (52m 45.8s is "52m 46s") */ return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'; };
   const clocks = new Map(); // formatting a time is slow, and every footer shows one on every redraw
   const clock = (ts) => { let c = clocks.get(ts); if (c == null) { try { c = new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch { c = ''; } clocks.set(ts, c); } return c; };
 
@@ -292,6 +294,7 @@
       const u = contextUsage(ev.text), used = u.cats.filter(c => !/^free/i.test(c.name)), hue = (k) => `var(${['--claude', '--cyan', '--purple', '--yellow', '--green', '--peach', '--red'][k % 7]})`; // theme tokens, one per category
       h = `<div class="msg ctx-use"><div class="cu-h"><b title="${u.pct}% used">${escH(u.used.replace(/(\d)m\b/g, '$1M').replace(/\//, ' / '))}</b><span class="cu-m">${escH(u.model.replace(/^claude-(\w+)-(\d+)-(\d+).*$/i, (m, f, a2, b2) => f[0].toUpperCase() + f.slice(1) + ' ' + a2 + '.' + b2))}</span></div><div class="cu-bar">${used.map((c, k) => `<i style="width:${c.pct}%;background:${hue(k)}" title="${escH(c.name)} · ${escH(c.size)}"></i>`).join('')}</div><ul class="cu-l">${u.cats.map(c => { const k = used.indexOf(c); return `<li><i style="background:${k < 0 ? 'var(--surface1)' : hue(k)}"></i><span>${escH(c.name)}</span><b title="${c.pct}%">${escH(c.size)}</b></li>`; }).join('')}</ul>${u.rest ? `<details class="cu-more"><summary>Details</summary><pre>${escH(u.rest)}</pre></details>` : ''}</div>`;
     }
+    else if (ev.type === 'note' && ev._afterCompact && /^compacted\b/i.test(ev.text || '')) h = `<div class="msg note cli" title="${escH(ev.text)}">${escH(String(ev.text).split(' · ')[0])}</div>`; // under the compaction's own divider: the CLI's ● line, its settings hint in the tooltip
     else if (ev.type === 'note' && /^compacted\b/i.test(ev.text || '')) h = `<div class="msg divider" title="${escH(ev.text)}"><span>Compacted</span></div>`; // the CLI's notice: a divider; its settings hint in the tooltip
     else if (ev.type === 'note' && /^Agent ".+" (finished|completed|failed)/.test(ev.text || '')) { const m = /^Agent "(.+)" (\w+)/.exec(ev.text); h = `<div class="msg note cli agentdone" title="${escH(ev.text)}">${ICON.agent}<span>${escH(m[1])}</span>${/fail/i.test(m[2]) ? ICON.alert : ICON.check}</div>`; }
     else if (ev.type === 'note' && ev.kind !== 'sub' && ev.kind !== 'recap' && ev.kind !== 'warn' && String(ev.text || '').length > 90) h = `<details class="msg note cli long"><summary>${escH(String(ev.text).split('\n')[0])}</summary><div>${escH(ev.text)}</div></details>`;
@@ -421,8 +424,7 @@
     evs.forEach((ev, i) => {
       if (i < start || folded.has(i)) return;
       const t = ev.type;
-      if (t === 'compact' && !ev._restored) { ev._restored = []; for (let j = i + 1; j < evs.length && (evs[j].type === 'note' || evs[j].type === 'mode'); j++) if (evs[j].type === 'note') { ev._restored.push(String(evs[j].text || '').replace(/^⎿\s*/, '').split('\n')[0]); folded.add(j); } }
-      else if (t === 'compact') for (let j = i + 1, n = 0; j < evs.length && n < ev._restored.length && (evs[j].type === 'note' || evs[j].type === 'mode'); j++) if (evs[j].type === 'note') { folded.add(j); n++; }
+      if (t === 'compact') { const r = compactRun(evs, i); ev._restored = r.fold.map(j => String(evs[j].text || '').replace(/^⎿\s*/, '').split('\n')[0]); r.fold.forEach(j => folded.add(j)); r.keep.forEach(j => { evs[j]._afterCompact = true; }); }
       if (t === 'note' && ev.kind === 'bridge' && i !== lastBridge) return;
       tally(ev, i);
       if (t === 'tool' && (ev.name === 'AskUserQuestion' || ev.name === 'ExitPlanMode') && !doneBy.get(ev.toolId)) return; // its card shows it
@@ -539,6 +541,7 @@
   // A scroll that isn't keep()'s own write is yours: from then on the top-most line in view holds its pixel. The chat's
   // box changing size (the reply box grows a line as you type, the window) holds it too.
   { const c = document.getElementById('conversation');
+    for (const t of ['wheel', 'touchmove', 'pointerdown', 'keydown']) c.addEventListener(t, () => { c._hand = Date.now(); }, { passive: true });
     c.addEventListener('scroll', () => { if (byHand(c)) { c._sent = false; c._settle = 0; holdPlace(c); } c._set = c.scrollTop; }, { passive: true });
     new ResizeObserver(() => keep(c)).observe(c);
   }
@@ -616,8 +619,7 @@
       if (first >= 0 && rule && /^\s*[❯›>]?\s*Chat about this\s*$/i.test(r)) { options[options.length] = { label: 'Chat about this', desc: '', sep: true, bare: true }; if (/^\s*[❯›>]/.test(r)) focus = options.length - 1; rule = false; return; }
       const last = options[options.length - 1], d = cut(r);
       if (!last || first < 0 || !d || !/^\s{3,}/.test(r) || /^(Enter|Esc|↑|Tab|Notes:)/.test(d)) return;
-      if (/^\(.*\)$/.test(d) && !last.desc) last.label += ' ' + d; // "(Recommended)" wrapped under its label
-      else last.desc = (last.desc ? last.desc + ' ' : '') + d;
+      optLine(last, d, preview.length > 0);
     });
     // The question: the lines just above the menu (it can wrap, inside a left rule), up to a blank line.
     const q = [];
@@ -675,7 +677,7 @@
     if (ef) return `<div class="card perm choice effort"><div class="card-h">${ICON.shield}<span>Effort</span></div><div class="btns">${EFFORTS.map((n, k) => `<button type="button" data-effort="${k}" class="${k === ef.level ? 'primary' : ''}">${n}<kbd>${k + 1}</kbd></button>`).join('')}</div><div class="btns"><button type="button" data-effort-ultra>${ef.ultra ? ICON.check : ''}Ultracode ${ef.ultra ? 'on' : 'off'}<kbd>Tab</kbd></button><button type="button" class="dec" data-choice="-1">Cancel<kbd>Esc</kbd></button></div></div>`;
     if (sc.sections) return menuListHtml(sc);
     const yes = sc.options.findIndex(o => /^yes\b/i.test(o)), prim = yes >= 0 ? yes : 0;
-    const label = (o) => /trust this folder/i.test(o) ? 'Trust' : /^no,?\s*exit$/i.test(o) ? "Don't trust" : o;
+    const label = (o) => /trust this folder/i.test(o) ? 'Trust' : /^yes, add it$/i.test(o) ? 'Add' : /^no,?\s*exit$/i.test(o) ? "Don't trust" : o;
     // /login: the sign-in link the CLI prints (Open is the primary, for when no browser opened by itself), and a field
     // for the code when it asks for one.
     const url = (sc.lines.join(' ').match(chatUrlRe()) || [])[0], code = sc.lines.some(l => /paste (the )?code/i.test(l)), login = /^(log ?in|sign ?in)/i.test(sc.title);
@@ -763,28 +765,15 @@
       const body = from >= 0 && to > from ? rows.slice(from + 1, to).map(r => r.replace(/^\s*[│┃]/, '').trim()).filter(Boolean).reduce((acc, r) => { if (acc.length && !/^[●⚠→]/.test(r)) acc[acc.length - 1] += ' ' + r; else acc.push(r); return acc; }, []) : [];
       rv = body.length ? `<div class="ask-review">${body.map(r => /^⚠/.test(r) ? `<div class="warn">${escH(r.replace(/^⚠\s*/, ''))}</div>` : /^→/.test(r) ? `<div class="ans">${escH(r.replace(/^→\s*/, ''))}</div>` : `<div class="rq">${escH(r.replace(/^●\s*/, ''))}</div>`).join('')}</div>` : '';
     }
-    return `<div class="card ask">${tabs}${rv}<div class="card-h">${ICON.ask}<span>${escH(q)}</span></div><div class="choices">${opts.map((o, k) => s.options.length && k === askFocus(s) && /^type something/i.test(o.label ?? o) ? `<div class="ask-typing focus${o.sep ? ' sep' : ''}" data-pick="${k}"><kbd>${k + 1}</kbd><input class="ask-in" type="text" placeholder="Type your answer, Enter to send" aria-label="Your answer"></div>` : `<button type="button" data-pick="${k}"${s.options.length ? ' data-hov="1"' : ''}${o.bare ? ' data-bare="1"' : ''} class="${s.options.length && k === askFocus(s) ? 'focus' : ''}${s.options.length && s.options[askFocus(s)]?.bare && k === s.pf ? ' pv' : ''}${o.sep ? ' sep' : ''}${/^type something/i.test(o.label ?? o) ? ' free' : ''}"><kbd>${k + 1 - opts.slice(0, k).filter(x => /^type something/i.test(x.label ?? x)).length}</kbd><span class="ch-t"><b>${o.typed ? escH(o.typed) : boxLabel(o.label ?? o)}${o.chosen || o.typed ? `<span class="chosen" aria-label="Your answer">${ICON.check}</span>` : ''}</b>${o.desc && !/^submit$/i.test(o.desc) && o.desc.trim().toLowerCase() !== String(o.label ?? '').trim().toLowerCase() ? `<small>${escH(o.desc)}</small>` : ''}</span></button>`).join('')}${multi ? `<button type="button" class="other submit" data-act="ask-submit"><span>Submit</span></button>` : review || opts.some(o => /^(\[.?\]\s*)?(type something|other|chat about this)\b/i.test(o.label ?? o)) ? '' : `<button type="button" class="other" data-act="answer"><kbd>${opts.length + 1}</kbd><span>${opts.length ? 'Something else' : 'Answer in terminal'}</span></button>`}</div>${prevHtml(q, s, a)}</div>${s.options.length && !review ? '<div class="btns"><button type="button" class="dec" data-ask-esc>Skip<kbd>Esc</kbd></button></div>' : ''}</div>`
+    const pv = prevHtml(q, s, a); // with previews the CLI lists labels only, no descriptions
+    const hd = tabs || review ? '' : String((hq && hq.header) || a.header || '').trim(); // one question's chip (the CLI's "[ ] Solution")
+    return `<div class="card ask">${tabs}${rv}${hd ? `<div class="ask-tabs"><span class="on">${escH(hd)}</span></div>` : ''}<div class="card-h">${ICON.ask}<span>${escH(q)}</span></div><div class="choices">${opts.map((o, k) => s.options.length && k === askFocus(s) && /^type something/i.test(o.label ?? o) ? `<div class="ask-typing focus${o.sep ? ' sep' : ''}" data-pick="${k}"><kbd>${k + 1}</kbd><input class="ask-in" type="text" placeholder="Type your answer, Enter to send" aria-label="Your answer"></div>` : `<button type="button" data-pick="${k}"${s.options.length ? ' data-hov="1"' : ''}${o.bare ? ' data-bare="1"' : ''} class="${s.options.length && k === askFocus(s) ? 'focus' : ''}${s.options.length && s.options[askFocus(s)]?.bare && k === s.pf ? ' pv' : ''}${o.sep ? ' sep' : ''}${/^type something/i.test(o.label ?? o) ? ' free' : ''}"><kbd>${k + 1 - opts.slice(0, k).filter(x => /^type something/i.test(x.label ?? x)).length}</kbd><span class="ch-t"><b>${o.typed ? escH(o.typed) : boxLabel(o.label ?? o)}${o.chosen || o.typed ? `<span class="chosen" aria-label="Your answer">${ICON.check}</span>` : ''}</b>${!pv && o.desc && !/^submit$/i.test(o.desc) && o.desc.trim().toLowerCase() !== String(o.label ?? '').trim().toLowerCase() ? `<small>${escH(o.desc)}</small>` : ''}</span></button>`).join('')}${multi ? `<button type="button" class="other submit" data-act="ask-submit"><span>Submit</span></button>` : review || opts.some(o => /^(\[.?\]\s*)?(type something|other|chat about this)\b/i.test(o.label ?? o)) ? '' : `<button type="button" class="other" data-act="answer"><kbd>${opts.length + 1}</kbd><span>${opts.length ? 'Something else' : 'Answer in terminal'}</span></button>`}</div>${pv}</div>${s.options.length && !review ? '<div class="btns"><button type="button" class="dec" data-ask-esc>Skip<kbd>Esc</kbd></button></div>' : ''}</div>`
       .replace('<div class="choices">', `<div class="ask-body"><div class="choices">`)
       .replace('<div class="card ask">', `<div class="card ask${lastAskQ === stepKey ? ' still' : ''}">`) + (lastAskQ = stepKey, ''); // one card through its steps: no slide-in at each
   }
   // ── Background shells and subagents: one small pill above the reply box ("10 agents · 1 shell"). Hover it for the list,
   // click to keep the list open; a row's hover card peeks, a click opens its full panel. ──
-  // Queued messages (and a removed one's Undo row) dock above the reply box, right-aligned, out of the scrolling thread:
-  // they belong to what you'll send next, not to what was said. Moved out of the tail each time it's rebuilt; the
-  // thread keeps room under its last line so the stack never covers it.
-  function dockQueue(el, tailEl) {
-    let q = document.getElementById('chat-queue');
-    if (!q) {
-      q = document.createElement('div'); q.id = 'chat-queue'; q.setAttribute('aria-label', 'Queued messages');
-      document.getElementById('term-order').prepend(q);
-      q.addEventListener('click', (e) => onClick(e, selectedId != null ? agents.get(selectedId) : null, null));
-    }
-    const items = [...tailEl.querySelectorAll(':scope > .msg.user.pending, :scope > .msg.qremoved')].filter(n => n.classList.contains('qremoved') || n.querySelector('.q-x'));
-    q.replaceChildren(...items);
-    const h = items.length ? q.offsetHeight + 12 : 0, was = el._qh || 0;
-    if (h !== was) { el._qh = h; el.style.setProperty('--qh', h + 'px'); keep(el); }
-  }
-  let dockHtml = '', dockCount = { agents: 0, shells: 0 };
+  let dockHtml = '', dockCount = { agents: 0, shells: 0, monitors: 0 };
   function drawDock() {
     let el = document.getElementById('chat-bg');
     if (!el) {
@@ -803,8 +792,8 @@
       el.addEventListener('keydown', (e) => { if (e.key === 'Escape' && el.classList.contains('pinned')) { e.stopPropagation(); closeDock(); pill.focus(); } });
     }
     const pop = el.querySelector('.bg-pop'), n = el.querySelector('.bg-n');
-    const { agents: na, shells: ns } = dockCount;
-    const label = [na ? `${na} agent${na > 1 ? 's' : ''}` : '', ns ? `${ns} shell${ns > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+    const { agents: na, shells: ns, monitors: nm } = dockCount;
+    const label = [na ? `${na} agent${na > 1 ? 's' : ''}` : '', ns ? `${ns} shell${ns > 1 ? 's' : ''}` : '', nm ? `${nm} monitor${nm > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
     if (n.textContent !== label) n.textContent = label;
     // Only the timers tick: swap their text in place, so a hovered row isn't rebuilt under the pointer.
     const key = liveKey(dockHtml);
@@ -828,6 +817,7 @@
     // columns it's drawn in (box edges stay straight), and the text shrinks to the pane's width instead of scrolling.
     const h = termHtml(body, { diff: fence ? fence[1] === 'diff' : /^\+/m.test(body) })
       .replace(/<span class="d-(add|del)">[+-]/g, '<span class="d-$1"> ')
+      .replace(/(?!\p{Extended_Pictographic})[\u2100-\u24FF\u2600-\u2BFF]/gu, (m) => `<span class="w1">${m}</span>`) // a symbol the mono font lacks (⊖) falls back wider: held to its one column
       .replace(/\p{Extended_Pictographic}️?/gu, (m) => `<span class="w2">${m}</span>`);
     const cols = Math.max(20, ...body.replace(/\x1b\[[0-9;?]*[@-~]/g, '').split('\n').map(l => [...l].reduce((n, c) => n + (/\p{Extended_Pictographic}/u.test(c) ? 2 : /️/.test(c) ? 0 : 1), 0)));
     return `<span class="ap-in" style="--cols:${cols}">${h}</span>`;
@@ -970,7 +960,7 @@
     }
     // Background agents still running: an Agent call without a result, or one launched in the background whose
     // task-notification hasn't come yet.
-    const ended = new Set(evs.filter(e => e.type === 'bgdone').map(e => e.taskId));
+    const ended = bgEnded(evs, doneBy);
     // A crash or restart kills them without a notification; Overlord's resume prompt marks that point.
     // So does Claude's process ending: nothing launched before the current one still runs.
     let cut = -1; evs.forEach((e, k) => { if (e.type === 'resumed' || (a.procAt && e.ts && Date.parse(e.ts) < a.procAt)) cut = k; });
@@ -979,9 +969,12 @@
     const shells = evs.filter((e, k) => k > cut && e.type === 'tool' && doneBy.get(e.toolId) && doneBy.get(e.toolId).bgId && !ended.has(doneBy.get(e.toolId).bgId));
     // Both dock above the reply box (paint puts dockHtml in #chat-bg), out of the scrolling thread.
     const since = (e) => e.ts ? escH(dur(now - Date.parse(e.ts))) : '';
-    dockCount = { agents: bg.length, shells: shells.length };
+    // Monitor watches until their final task-notification (one with a <status>).
+    const mons = evs.filter((e, k) => k > cut && e.type === 'tool' && doneBy.get(e.toolId) && doneBy.get(e.toolId).monId && !ended.has(doneBy.get(e.toolId).monId));
+    dockCount = { agents: bg.length, shells: shells.length, monitors: mons.length };
     dockHtml = shells.map(e => { const d = doneBy.get(e.toolId), a2 = e.args || {}, name = a2.description || a2.command || 'Background shell';
       return `<button type="button" role="menuitem" class="bga bgsh" data-bgout="${escH(d.bgOut)}" data-bgname="${escH(name)}" data-cmd="${escH(a2.command || '')}">${ICON.cmd}<span class="bga-n">${escH(name)}</span><span class="bga-t" data-live="s${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('')
+      + mons.map(e => `<button type="button" role="menuitem" class="bga">${ICON.cmd}<span class="bga-n">${escH((e.args || {}).description || 'Monitor')}</span><span class="bga-t" data-live="m${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`).join('')
       + bg.map(e => { const a2 = e.args || {};
         return `<button type="button" role="menuitem" class="bga" data-jump="${escH(e.toolId)}" data-kind="${escH(a2.subagent_type || '')}" data-task="${escH(String(a2.prompt || '').split('\n').find(l => l.trim()) || '')}">${ICON.agent}<span class="bga-n">${escH(a2.description || a2.subagent_type || 'Agent')}</span><span class="bga-t" data-live="b${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('');
     // A menu on the CLI's screen that main didn't flag (a question with previews, say): still a question card, not the raw terminal.
@@ -992,7 +985,7 @@
       const sc = screenChoice(screenOf(selectedId, 40, true)); if (sc) return h + choiceHtml(sc); // folder trust, /login: a card, not the raw terminal
     }
     if (perm && perm.perm === 'ask') { const plan = lastTool(evs, 'ExitPlanMode', doneBy); return h + (plan && plan.args && plan.args.plan ? planHtml(plan, a.cwd) : askHtml(lastTool(evs, 'AskUserQuestion', doneBy), perm)); }
-    if (perm) return h + permHtml(perm, evs, doneBy);
+    if (perm) { const sc = !permMenu(selectedId) && screenChoice(screenOf(selectedId, 40, true)); return h + (sc ? choiceHtml(sc) : permHtml(perm, evs, doneBy)); } // an unnumbered dialog main flagged (a new folder's trust check): its own choices, not number keys it ignores
     if (a.crashed === 'fatal') return h + `<div class="card err"><div class="card-h">${ICON.alert}<span>The agent stopped</span></div><p>Claude quit ${a.crashMax} times in a row right after starting.</p>${(() => { const t = lastWords(selectedId); return t ? `<pre class="crash-out">${termHtml(t)}</pre>` : ''; })()}<div class="btns"><button class="primary" type="button" data-act="resume">Resume</button></div></div>`;
     // Shown even when the turn had ended: the transcript can't say Claude died at the prompt.
     const cl = crashLine(a, screenOf(selectedId, 60)); if (cl) return h + `<div class="working crash">${ICON.alert}<span>${escH(cl)}</span></div>`;
@@ -1001,7 +994,7 @@
       // The CLI's own playful verb ("Cogitating…") when it has one; elapsed; the Esc hint. The call in flight already
       // shows as the running row just above, so it isn't repeated here.
       // Elapsed and tokens written this turn, like the CLI's "(1m 4s · ↓ 3.2k tokens · esc to interrupt)".
-      const tok = a.stats && a._tok0 != null ? (a.stats.outTok || 0) - a._tok0 : 0;
+      const tok = turnOutTokens(evs); // off the transcript: right after a restart or opening the chat mid-turn too
       const toolRuns = evs.some(e => e.type === 'tool' && e.toolId && !doneBy.get(e.toolId) && e.name !== 'AskUserQuestion' && e.name !== 'ExitPlanMode'); // a running call's row carries its own clock: one clock on screen
       const meta = [a.activeAt && !toolRuns ? dur(now - a.activeAt) : '', tok > 0 ? '↓ ' + (tok >= 1000 ? (tok / 1000).toFixed(1) + 'k' : tok) + ' tokens' : ''].filter(Boolean).map(escH).join(' · ');
       if (toolRuns && !a.spinnerText) return h + '<div class="live-reply" hidden></div>'; // the running call's row is the live indicator
@@ -1038,9 +1031,8 @@
   }
   function pendingHtml(id, evs, busy) {
     const list = pending.get(id);
-    // /btw isn't queued: the CLI answers it at once in its own panel (shown as the terminal) and never writes it to the
-    // transcript, so its bubble would wait "Queued" forever.
-    if (list) for (let k = list.length - 1; k >= 0; k--) if (!list[k].held && /^\/btw\s/.test(list[k].text || '') && Date.now() - list[k].at > 1500) list.splice(k, 1);
+    // /btw, /model…: the CLI runs them at once, never queued (runsAtOnce), so their bubbles would wait "Queued" all turn.
+    if (list) for (let k = list.length - 1; k >= 0; k--) if (!list[k].held && runsAtOnce(list[k].text) && Date.now() - list[k].at > 1500) list.splice(k, 1);
     const rq = removedQ.get(id), undoRow = rq && Date.now() - rq.at < 10000 ? `<div class="msg note cli qremoved">Removed “${escH(String(rq.text || '').slice(0, 60))}” <button type="button" class="q-x undo" data-act="unremove">Undo</button></div>` : '';
     if (!list || !list.length) return undoRow + cliQueue(id, evs);
     // Each message sent from here becomes the next message of yours in the transcript, in the order sent, so they clear
@@ -1315,19 +1307,25 @@
   // reply under a pinned message, a chat that got shorter): the browser never clamps the scroll.
   // Moved since keep()'s last write, and not by the browser clamping it to a shorter chat's end: that was you. Checked in
   // keep() too: a redraw landing mid wheel-scroll, before its scroll event, would otherwise pull you back.
-  function byHand(el) { const st = el.scrollTop; return el._set == null || (Math.abs(st - el._set) >= 1 && !(st < el._set && st >= el.scrollHeight - el.clientHeight - 1)); }
+  // A scroll within 1 s of your wheel, touch, key or click on the chat is yours even when it ends at the chat's end: the
+  // room sizes the view to end there, so scrolling up from a sent message read as a clamp and the next update pulled you back.
+  function byHand(el) { const st = el.scrollTop; return el._set == null || (Math.abs(st - el._set) >= 1 && (Date.now() - (el._hand || 0) < 1000 || !(st < el._set && st >= el.scrollHeight - el.clientHeight - 1))); }
   function keep(el) {
     const room = el.querySelector(':scope > .room'); if (!room || !el.classList.contains('open')) return;
     if (el._set != null && byHand(el)) { el._sent = false; el._settle = 0; holdPlace(el); }
-    let want = 0;
+    let want = 0, cut = false;
     for (let n = 0; n < 3; n++) { // room moves a short thread too (it sits at the bottom of the view): measure again
       want = Math.max(0, heldTop(el, room));
+      // Only your sent message gets room past the chat's end. A held block that shrank or went, or a scroll into the room
+      // a pinned message left, otherwise kept the view on the empty room: the chat showed blank. Half the view stays chat.
+      const most = Math.max(0, el.scrollHeight - room.offsetHeight - el.clientHeight / 2);
+      if (!el._pinMine && want > most) { want = most; cut = true; }
       const h = Math.max(0, Math.ceil(want + el.clientHeight - (el.scrollHeight - room.offsetHeight)));
       if (h === room.offsetHeight) break;
       room.style.height = h + 'px';
     }
     if (Math.abs(el.scrollTop - want) >= 0.5) el.scrollTop = want; // no write when nothing moved: any write cancels a wheel scroll in flight
-    if (el._settle > Date.now()) holdPlace(el);
+    if (cut || el._settle > Date.now()) holdPlace(el);
     el._set = el.scrollTop; // the scroll event this write fires is ours, not yours
   }
   const placeRO = new ResizeObserver(() => keep(document.getElementById('conversation'))); // late growth: markdown, rows, diagrams, blocks getting their real height
@@ -1376,12 +1374,17 @@
     if (!evs) list = ['<div class="chat-skel" aria-label="Loading"><i class="sk-u"></i><i class="sk-t"></i><i class="sk-t s"></i><i class="sk-p"></i><i class="sk-p m"></i><i class="sk-p s"></i></div>']; // the thread's shape while it loads, not a spinner in an empty column
     else if (!evs.length) list = [`<div class="chat-empty hello">${SPARK}<div>What are we building?</div></div>`];
     else { holdFold = el.dataset.for === String(id) && el.scrollTop + el.clientHeight < el.scrollHeight - (el.querySelector(':scope > .room')?.offsetHeight || 0) - 40 ? id : null; list = blocks(evs, doneBy, a.cwd, id); }
-    if (busy && !prevBusy.get(id)) a._tok0 = (a.stats && a.stats.outTok) || 0; // tokens are counted from the turn's start
-    dockHtml = ''; dockCount = { agents: 0, shells: 0 };
+    dockHtml = ''; dockCount = { agents: 0, shells: 0, monitors: 0 };
     // Until the transcript writes its own interrupt note for this turn, the chat shows one.
     const noted = evs && (() => { for (let k = evs.length - 1; k >= 0; k--) { if (evs[k].type === 'interrupt') return true; if (evs[k].type === 'prompt') return false; } return false; })();
     const stopNote = a._stopAt && now - a._stopAt < 8000 && evs && !noted && !(a._reverted && now - a._reverted < 8000) && (stopped || st === 'waiting') ? '<div class="msg note">⎿ Interrupted</div>' : '';
     const tail = (evs ? stopNote + pendingHtml(id, evs, busy) + liveHtml(a, st, evs, doneBy, now) + btwHtml(id) + (busy || st === 'question' || st === 'permission' || (pending.get(id) || []).length ? '' : qrHtml(id, evs)) : ''); // queued text waits above the spinner or an open question, as in the CLI
+    // The CLI's last turn line ends "· 1 shell still running" while background work outlives the turn.
+    if (list && !busy && (dockCount.shells || dockCount.agents || dockCount.monitors)) {
+      const k = list.length - 1, { agents: na, shells: ns, monitors: nm } = dockCount;
+      const still = [ns ? `${ns} shell${ns > 1 ? 's' : ''}` : '', na ? `${na} agent${na > 1 ? 's' : ''}` : '', nm ? `${nm} monitor${nm > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') + ' still running';
+      if (k >= 0 && list[k].startsWith('<div class="turnfoot latest"')) list[k] = list[k].replace(/(<span class="tf-meta">[\s\S]*?)(<\/span>)/, `$1 · ${escH(still)}$2`);
+    }
 
     let thread = el.querySelector(':scope > .thread'), tailEl = el.querySelector(':scope > .tail');
     const fresh = el.dataset.for !== String(id) || !thread;
@@ -1413,7 +1416,7 @@
     if (tailEl._h !== tail) {
       const key = liveKey(tail);
       if (tailEl._k === key) { const tmp = document.createElement('div'); tmp.innerHTML = tail; for (const n of tmp.querySelectorAll('[data-live]')) { const c = tailEl.querySelector(`[data-live="${CSS.escape(n.dataset.live)}"]`); if (c && c.textContent !== n.textContent) c.textContent = n.textContent; } }
-      else { tailEl.innerHTML = tail; if (opening) for (const n of tailEl.children) n.classList.add('still'); dockQueue(el, tailEl); } // opening a chat: there already, nothing slides in
+      else { tailEl.innerHTML = tail; if (opening) for (const n of tailEl.children) n.classList.add('still'); } // opening a chat: there already, nothing slides in
       tailEl._h = tail; tailEl._k = key; changed.push(tailEl);
     }
     { const box = document.getElementById('term-order-input'), sg = tail.includes('class="qreplies"') ? nextSuggestion(id, evs) : ''; // the chip's text, greyed in the box: Tab takes it
@@ -1424,7 +1427,8 @@
       const ph = sg ? sg + '  (Tab)' : locked ? 'Answer above' : /class="card (perm|ask)/.test(tail) ? 'Tell Claude instead…' : evs && !evs.length ? 'Ask Claude…' : declinedLast ? 'What should Claude do instead?' : 'Reply…';
       if (box && box.placeholder !== ph) { box.dataset.sugg = sg; box.placeholder = ph; } }
     drawDock(); applyAskHover(); keepAskInput(); // a hovered option keeps its preview through redraws, a typed answer its text
-    const lr = tailEl.querySelector('.live-reply'); if (lr) { const t = busy ? screenReply(id, evs) : ''; if (lr._t !== t) { lr._t = t; lr.textContent = t; lr.hidden = !t; } }
+    const lr = tailEl.querySelector('.live-reply'); if (lr) { const t = busy ? screenReply(id, evs) : ''; if (lr._t !== t) { lr._t = t; lr.textContent = t; lr.hidden = !t; }
+      const q = tailEl.querySelector(':scope > .msg.user.pending'); if (q && (q.compareDocumentPosition(lr) & Node.DOCUMENT_POSITION_FOLLOWING)) tailEl.insertBefore(lr, q); } // the reply sits above the messages queued after it, as in the terminal
     announce(st === 'question' ? 'The agent has a question' : st === 'permission' ? 'The agent needs approval' : busy ? 'The agent is working' : a.crashed === 'fatal' ? 'The agent stopped' : 'The agent is done');
     prevBusy.set(id, busy);
     // The working line's elapsed time ticks once a second while the agent works and the view is open.
@@ -2361,6 +2365,6 @@
   // The CLI repainted under an open question card: redraw it next frame, not on a timer (clicks felt slow).
   let askTick = 0;
   const onTerm = (id) => { if (id === selectedId && !askTick && document.querySelector('#conversation .card.ask')) askTick = requestAnimationFrame(() => { askTick = 0; rerender(); }); };
-  window.chatUi = { onTerm, onAskInput, sending: (id) => (pending.get(id) || []).some(p => !p.held), onEscSent, dropPending: (id) => { const l = pending.get(id); if (l) l.pop(); }, doneToast, maybeDone, rewindStep, rewindPick: (k) => rewindPick(k), stop, askStep, askTab, askTo: (k) => askMove(k), askState: () => screenAsk(selectedId), linkLabel, onTask, onLinkTitle, onNextSuggest, linkWaiters, permToast, dropToast, syncInbox, toggleSplit, openFind, closeFind, jumpPrompt, onMsg, paint, onClick, syncJump, SPARK, keys, addPending: (id, text, imgs = [], held = false, match = '', pastes = [], restore = null) => { if (/^\/btw\s/.test(text || '') && !held) { btwAsk.set(id, { q: text.replace(/^\/btw\s+/, '').trim(), at: Date.now() }); return rerender(); } // its card, not a queued message (the agent isn't working on it)
+  window.chatUi = { mentionChips, onTerm, onAskInput, sending: (id) => (pending.get(id) || []).some(p => !p.held), onEscSent, dropPending: (id) => { const l = pending.get(id); if (l) l.pop(); }, doneToast, maybeDone, rewindStep, rewindPick: (k) => rewindPick(k), stop, askStep, askTab, askTo: (k) => askMove(k), askState: () => screenAsk(selectedId), linkLabel, onTask, onLinkTitle, onNextSuggest, linkWaiters, permToast, dropToast, syncInbox, toggleSplit, openFind, closeFind, jumpPrompt, onMsg, paint, onClick, syncJump, SPARK, keys, addPending: (id, text, imgs = [], held = false, match = '', pastes = [], restore = null) => { if (/^\/btw\s/.test(text || '') && !held) { btwAsk.set(id, { q: text.replace(/^\/btw\s+/, '').trim(), at: Date.now() }); return rerender(); } // its card, not a queued message (the agent isn't working on it)
       if (!pending.has(id)) pending.set(id, []); pending.get(id).push({ text, imgs, held, match, pastes, restore, at: Date.now() }); const cv = document.getElementById('conversation'); if (cv && cv.dataset.for === String(id)) cv._sent = true; /* to the top of the view once it shows there */ const ag = agents.get(id); if (ag) { ag._stopAt = 0; ag._reverted = 0; ag._sendAt = Date.now(); } }, releasePending: (id) => { const p = (pending.get(id) || []).find(x => x.held); if (p) { p.held = false; p.at = Date.now(); } }, onMdReady: (fn) => { rerender = fn; } };
 })();

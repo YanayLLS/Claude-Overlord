@@ -45,3 +45,13 @@ assert.ok(refreshScope({}).includes('user:inference'));
   assert.deepStrictEqual(loginMove({ _loginMove: true, _limitHit: true }), { nudge: 'limit' });
   assert.deepStrictEqual(loginMove({ _loginMove: true, _limitHit: true, bgTasks: bg }), { nudge: 'limit+bg' }); // stopped anyway: go, say what died
 }
+
+// The CLI is really logged in as another saved login (a /login, a lost refresh): that login is the active one.
+{
+  const { realActive } = require('./account-core');
+  const d = { activeLabel: 'b', accounts: [{ label: 'a', email: 'a@x' }, { label: 'b', email: 'b@x' }] };
+  assert.strictEqual(realActive(d, 'a@x'), 'a');
+  assert.strictEqual(realActive(d, 'B@x'), null); // already right
+  assert.strictEqual(realActive(d, 'c@x'), null); // unsaved login: leave it
+  assert.strictEqual(realActive(d, null), null);
+}

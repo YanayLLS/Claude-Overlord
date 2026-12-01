@@ -13,7 +13,7 @@ function toolArgs(name, inp) {
   if (name === 'Edit') { if (inp.replace_all) o.all = true; o.old = cap(String(inp.old_string || ''), TL_DIFF_MAX); o.new = cap(String(inp.new_string || ''), TL_DIFF_MAX); }
   else if (name === 'MultiEdit' && Array.isArray(inp.edits)) { o.old = cap(inp.edits.map(e => e.old_string || '').join('\n'), TL_DIFF_MAX); o.new = cap(inp.edits.map(e => e.new_string || '').join('\n'), TL_DIFF_MAX); }
   else if (name === 'Write') { o.old = ''; o.new = cap(String(inp.content || ''), TL_DIFF_MAX); }
-  else if (name === 'AskUserQuestion' && Array.isArray(inp.questions) && inp.questions[0]) { const q = inp.questions[0]; o.question = cap(String(q.question || ''), 600); o.options = (q.options || []).map(x => ({ label: cap(String(x.label || ''), 200), desc: cap(String(x.description || ''), 300) })); if (inp.questions.length > 1) o.steps = inp.questions.map(x => ({ h: cap(String(x.header || ''), 60), q: cap(String(x.question || ''), 600) }));
+  else if (name === 'AskUserQuestion' && Array.isArray(inp.questions) && inp.questions[0]) { const q = inp.questions[0]; o.question = cap(String(q.question || ''), 600); o.options = (q.options || []).map(x => ({ label: cap(String(x.label || ''), 200), desc: cap(String(x.description || ''), 300) })); if (q.header) o.header = cap(String(q.header), 60); if (inp.questions.length > 1) o.steps = inp.questions.map(x => ({ h: cap(String(x.header || ''), 60), q: cap(String(x.question || ''), 600) }));
     // Each option's preview whole: the CLI shows only what fits beside the options ("✂ 14 lines hidden").
     const prevs = inp.questions.map(x => ({ q: cap(String(x.question || ''), 600), p: (x.options || []).map(y => cap(String(y.preview || ''), 4000)) })).filter(x => x.p.some(Boolean));
     if (prevs.length) o.prevs = prevs; }
@@ -97,6 +97,8 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
               // A background shell (started there, or moved there when it hit its timeout): its task id and output file.
               const bg = /(?:running in background with ID: |moved to the background \(ID: )(\w+)\)?\. Output is being written to: (.+?\.output)/.exec(out);
               if (bg) { ev.bgId = bg[1]; ev.bgOut = bg[2]; }
+              const mon = /^Monitor started \(task (\w+)/.exec(out); // a Monitor watch: runs until its task-notification with a <status>
+              if (mon) ev.monId = mon[1];
               const art = /https:\/\/claude\.ai\/[\w/.-]*artifact\/[\w-]+/.exec(out); // a published Artifact's page
               if (art && !b.is_error) ev.artifactUrl = art[0]; // a refused publish names the artifact it could not update
               const ag = /agentId: (\w+)/.exec(out); // an Agent call's subagent, for its steps
@@ -207,4 +209,8 @@ function isLiveLine(line) {
   try { const t = JSON.parse(line).type; return t === 'user' || t === 'assistant' || t === 'progress' || t === 'attachment'; } catch { return false; }
 }
 
-module.exports = { parseLineForTimeline, isLiveLine, isNarration, toolArgs, activeLines, branches, isPromptRec, freshUsage, watchedEnd };
+// A spinner line that ends the turn ("Cogitated for 3m 13s"): the verb itself is "<Verb> for <time>". A live line's
+// "(4s · ↓ 83 tokens · thought for 1s)" holds "for 1s" too, but inside its parens, so it is still working.
+const spinnerDone = (text) => /^[^(]*\bfor\s+\d+[smh]/i.test(text);
+
+module.exports = { spinnerDone, parseLineForTimeline, isLiveLine, isNarration, toolArgs, activeLines, branches, isPromptRec, freshUsage, watchedEnd };

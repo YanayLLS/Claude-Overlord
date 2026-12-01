@@ -106,3 +106,48 @@ test('seen notices are capped, oldest first', () => {
   applyBgRecord(t, { type: 'user', message: { content: note('y', 'running') } });
   assert.strictEqual(t.size, 0);
 });
+
+test('a finish notice written before its launch result does not leave the task running', () => {
+  const t = new Set();
+  const done = note('a1', 'completed', '<summary>Agent "quick" finished</summary>\n');
+  applyBgRecord(t, { type: 'queue-operation', operation: 'enqueue', content: done });
+  applyBgRecord(t, { type: 'user', toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'a1' } });
+  applyBgRecord(t, { type: 'queue-operation', operation: 'remove', content: done });
+  applyBgRecord(t, { type: 'user', message: { content: done } });
+  assert.strictEqual(t.size, 0);
+  // resumed later: working again
+  applyBgRecord(t, { type: 'user', toolUseResult: { success: true, message: 'Resuming agent a1', resumedAgentId: 'a1' } });
+  assert.deepStrictEqual([...t], ['a1']);
+});
+
+test('a background shell (dev server) does not keep the agent working; a background agent does', () => {
+  const { busyBgCount } = require('./bg-core');
+  const t = new Set();
+  applyBgRecord(t, { type: 'user', toolUseResult: { backgroundTaskId: 'bw1' } });
+  assert.strictEqual(t.size, 1);
+  assert.strictEqual(busyBgCount(t), 0);
+  applyBgRecord(t, { type: 'user', toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'a9' } });
+  assert.strictEqual(busyBgCount(t), 1);
+  assert.strictEqual(busyBgCount(undefined), 0);
+});
+
+test('a background shell keeps the agent working when its last reply says I AM WORKING', () => {
+  const { busyBgCount } = require('./bg-core');
+  const t = new Set();
+  applyBgRecord(t, { type: 'user', toolUseResult: { backgroundTaskId: 'bw1' } });
+  assert.strictEqual(busyBgCount(t, 'Files are ready.\n\nI AM WORKING ETA ~21:00\n- rerun of reds (background shell)'), 1);
+  assert.strictEqual(busyBgCount(t, 'Which port?\n\nI NEED YOU: which port?'), 0);
+  assert.strictEqual(busyBgCount(new Set(), 'I AM WORKING ETA ~21:00'), 0);
+});
+
+test('a Monitor counts like a shell: working under I AM WORKING, until its final notice', () => {
+  const { busyBgCount } = require('./bg-core');
+  const t = new Set();
+  applyBgRecord(t, { type: 'user', toolUseResult: { taskId: 'm1', timeoutMs: 1800000, persistent: false } });
+  assert.strictEqual(busyBgCount(t, 'I AM WORKING ETA ~22:45\n- rerun, watched by monitor'), 1);
+  assert.strictEqual(busyBgCount(t, 'I AM DONE'), 0);
+  applyBgRecord(t, { type: 'user', message: { content: '<task-notification>\n<task-id>m1</task-id>\n<summary>Monitor event: "x"</summary>\n</task-notification>' } });
+  assert.strictEqual(t.size, 1);
+  applyBgRecord(t, { type: 'user', message: { content: '<task-notification>\n<task-id>m1</task-id>\n<status>completed</status>\n<summary>Monitor "x" stream ended</summary>\n</task-notification>' } });
+  assert.strictEqual(t.size, 0);
+});

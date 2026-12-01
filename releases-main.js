@@ -24,7 +24,7 @@ const { runProgress, releaseEtaMs } = require('./deploy-eta');
 const APPROVERS_TEAM = 'release-approvers'; // GitHub team in the config repo's org: who may release + sign prod
 const { execFile } = require('child_process');
 const os = require('os');
-const { releaseTargets, releasePlan, releaseWaves, versionAtLeast, manualLeft, handRepos, runHas, releasePeriods, activeHolds, HOLD_MS } = require('./releases-core');
+const { releaseTargets, releasePlan, releaseWaves, versionAtLeast, manualLeft, handRepos, runHas, releasePeriods, activeHolds, HOLD_MS, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, pauseWhen } = require('./releases-core');
 const { deployState, deployJobsState, deploySkipped, checkRunning, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, commitTitle, firstParentChain, runState, liveSha, SAFE_REF_RE, DEFAULT_SOURCE, OLD_SOURCE } = require('./releases-core');
 
 // Polling cadence (full refresh, deploy runs, sign ping, stray scan) lives in releasePeriods: slower while the modal is closed
@@ -380,11 +380,17 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
   }
   // A releasable candidate opens its release by itself, once per graded run, on an approver's Overlord, when no release
   // is pending: the approvers only sign (and the second signature releases). A Hold, or one already live, opens nothing.
+  let rcPauseRetry = null;
   async function autoOpenRc(c) {
     if (DEMO || !c || !c.level || c.level === 'hold' || c.released || !c.shas || !c.evidence) return;
     if (!state.approvers || !state.approvers.isApprover) return;
     const key = `${c.nightlyId}:${c.evidence.runId}`;
     if (state.rcAutoOpened === key) return;
+    // releases paused: this candidate is skipped for good (not opened later, after the pause ends)
+    const lp = await livePause();
+    // can't tell yet: look again in 2 min, at whatever the candidate is then (one retry pending at a time)
+    if (lp.unknown) { clearTimeout(rcPauseRetry); rcPauseRetry = setTimeout(() => autoOpenRc(state.rc).catch(() => {}), 120e3); if (rcPauseRetry.unref) rcPauseRetry.unref(); return; }
+    if (lp.pause) { push({ rcAutoOpened: key }); persist(); return; }
     if (state.releaseRun && state.releaseRun.running) return;
     const prodRels = ((state.history && state.history.items) || []).filter(m => (m.env || 'prod') === 'prod');
     if (prodRels.some(m => m.status === 'pending')) return;
@@ -693,6 +699,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
   async function loadHolds() {
     const [r, who] = await Promise.all([history.holds(), whoAmI()]);
     if (!r.error && (JSON.stringify(r.data) !== JSON.stringify(state.holds || []) || state.holdsMe !== who.github)) push({ holds: r.data, holdsMe: who.github || null });
+    await livePause();
   }
   const liveHolds = (list) => activeHolds(list, state.config, state.results && state.results.deploys);
   async function setHold(repo, branch, note) {
@@ -712,6 +719,47 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const res = await history.updateHolds(list => liveHolds(list).filter(x => x.id !== id), `hold lifted: ${id}`);
     if (res.error) return send({ type: 'toast', text: 'Lift failed: ' + res.error });
     push({ holds: res.data });
+  }
+
+  // ── Release pause (releases-core pauseActive): no prod release opens by itself or merges until it ends ──
+  // read fresh before acting → { pause } (null: none, or ran out) | { unknown } (unreadable and never read: fail closed)
+  let pauseLoaded = false;
+  async function livePause() {
+    const r = await history.pause();
+    const out = pauseRead(r, state.relPause, pauseLoaded);
+    if (!r.error) pauseLoaded = true;
+    if (!out.unknown) pauseSeen(out.pause);
+    return out;
+  }
+  const pauseText = (p) => `releases paused by @${p.by} until ${pauseWhen(p.until)}${p.note ? ' (' + p.note + ')' : ''}`;
+  const needApprover = async (what) => {
+    if (!state.approvers || !state.approvers.isApprover) await loadApprovers().catch(() => {});
+    if (!state.approvers || !state.approvers.isApprover) throw new Error(`only release approvers can ${what} releases`);
+  };
+  async function setPause(until, note) {
+    await needApprover('pause');
+    const end = until ? Date.parse(until) : Date.parse(pauseDefaultUntil());
+    if (!(end > Date.now())) throw new Error('the pause must end in the future');
+    const who = await whoAmI();
+    const p = { by: who.github || 'someone', at: new Date().toISOString(), until: new Date(end).toISOString(), note: String(note || '').slice(0, 140) };
+    const res = await history.setPause((cur) => { const no = pauseWriteCheck(cur, p.by); if (no) throw new Error(no); return p; }, `releases paused by @${p.by} until ${p.until}${p.note ? ' · ' + p.note : ''}`);
+    if (res.error) throw new Error(res.error);
+    pauseSeen(p);
+    return p;
+  }
+  async function liftPause(seenAt) {
+    await needApprover('resume');
+    const who = await whoAmI();
+    const res = await history.setPause((cur) => { const no = pauseLiftCheck(cur, seenAt); if (no) throw new Error(no); return null; }, `releases resumed by @${who.github || 'someone'}`);
+    if (res.error) throw new Error(res.error);
+    pauseSeen(null);
+  }
+  // a change (here or a teammate's, seen on a poll) → the releases state + a releasePause message (API event release.paused)
+  function pauseSeen(p) {
+    p = pauseActive(p) ? p : null;
+    if (JSON.stringify(p) === JSON.stringify(state.relPause || null)) return;
+    push({ relPause: p });
+    send({ type: 'releasePause', pause: p });
   }
 
   async function whoAmI() { if (!me || !me.github) me = await whoami().catch(() => ({ github: null, clickup: null })); return me; }
@@ -783,6 +831,14 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const back = cfgSteps.find(p => p.repo.toLowerCase() === m[1].toLowerCase() && p.source === pr.data.base.ref && p.target === pr.data.head.ref);
     if (back) return { ok: true, warn: `Back-merge into ${back.source}: the open ${back.target} release PR takes these commits too` };
     if (!prodStep(m[1], pr.data.base.ref, pr.data.head.ref)) return { ok: true }; // not a prod release PR
+    let paused = false;
+    if (!pauseExempt({ head: pr.data.head.ref, standalone: standaloneRepo(m[1]), releaseId: releaseIdOf(pr.data.body) })) {
+      const lp = memo && memo.has('pause') ? memo.get('pause') : await livePause();
+      if (memo) memo.set('pause', lp);
+      if (lp.unknown) return { ok: false, reason: `couldn't read the release pause (${lp.unknown}): retry` };
+      if (lp.pause) return { ok: false, reason: pauseText(lp.pause) };
+      paused = true; // the pause applies to this PR: Release all looks again before a delayed merge
+    }
     // a standalone repo (a side product: back-office): its own PRs into prod need one teammate's approval, not a
     // signed release; as part of a product release (it carries a release id) the release's signatures apply
     if (standaloneRepo(m[1]) && !releaseIdOf(pr.data.body)) {
@@ -796,7 +852,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     if (!state.approvers || !state.approvers.exists) await loadApprovers();
     const s = await releaseSignoffOf(m[1], m[2], memo);
     if (s.error) return { ok: false, reason: s.error };
-    return s.ok ? { ok: true, signoff: s } : { ok: false, reason: `the release needs ${s.need} approvers' signatures (has ${s.count}${s.count ? ': ' + s.signers.map(x => '@' + x.login).join(', ') : ''})${gapsText(s)}` };
+    return s.ok ? { ok: true, signoff: s, pauseApplies: paused } : { ok: false, reason: `the release needs ${s.need} approvers' signatures (has ${s.count}${s.count ? ': ' + s.signers.map(x => '@' + x.login).join(', ') : ''})${gapsText(s)}` };
   }
   const gapsText = (s) => (s.gaps || []).map(g => ` · @${g.login} still to sign ${g.missing.map(x => x.label + (x.older ? ' (new commits)' : '')).join(', ')}`).join('');
 
@@ -1675,14 +1731,17 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
           const gate = await mergeGate(it.pr.url);
           if (!gate.ok) { markR(R, [it.label], { s: 'held', why: gate.reason }); stopR(R, `${it.label}: ${gate.reason}`); break; }
           markR(R, [it.label], { s: 'merging' });
-          let res = await ghJson(['api', '-X', 'PUT', `repos/${it.repo}/pulls/${it.pr.number}/merge`, '-f', 'merge_method=merge']);
+          let res = await ghJson(['api', '-X', 'PUT', `repos/${it.repo}/pulls/${it.pr.number}/merge`, '-f', 'merge_method=merge']), held = null;
           // a required check still running (a commit landed just now): wait for it, up to 30 min, then merge
           for (let t = Date.now(), ck; apiErr(res) && (ck = checkRunning(apiErr(res))) && Date.now() - t < 30 * 60e3 && !releaseAllStop && R.status === 'running';) {
             markR(R, [it.label], { s: 'merging', why: `waiting for ${ck}` });
             relProgress({ status: 'merging', detail: `${it.label}: waiting for ${ck}` });
             await new Promise(r => setTimeout(r, 30e3));
+            const lp = gate.pauseApplies ? await livePause() : {}; // a pause set while it waited stops a prod PR (not alpha, not a rollback)
+            if (lp.pause) { held = pauseText(lp.pause); break; }
             res = await ghJson(['api', '-X', 'PUT', `repos/${it.repo}/pulls/${it.pr.number}/merge`, '-f', 'merge_method=merge']);
           }
+          if (held) { markR(R, [it.label], { s: 'held', why: held }); stopR(R, `${it.label}: ${held}`); break; }
           if (apiErr(res) && shipNow.has(it.repo.toLowerCase() + '#' + Number(it.pr.number))) { markR(R, [it.label], { s: 'merged' }); continue; } // shipped from its row meanwhile
           // refused = this release stops here: its later waves depend on this one
           if (apiErr(res)) { markR(R, [it.label], { s: 'held', why: `GitHub refused the merge: ${apiErr(res)}` }); stopR(R, `${it.label}: GitHub refused the merge (${apiErr(res)}) — nothing after it was merged`); break; }
@@ -1916,7 +1975,9 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
       const row = { ...r, ...h };
       row.status = rowStatus(row);
       cur.rows[i] = row;
-      return full || (row.status === 'blocked' && !row.closed && h.headSha && r.headSha && h.headSha !== r.headSha) ? [row, i] : null;
+      // a conflicting back-merge lives on its own PR: the release PR's head never moves when it's resolved, so read it again
+      const backBlocked = row.backMerge && row.backMerge.conflict;
+      return full || (row.status === 'blocked' && !row.closed && (backBlocked || (h.headSha && r.headSha && h.headSha !== r.headSha))) ? [row, i] : null;
     }));
     const deep = light.filter(Boolean);
     if (deep.length) (await recheckRelease(ghJson, deep.map(([r]) => ({ ...r, members: members(r) })), { writeJson: writeTmp })).forEach((row, k) => { cur.rows[deep[k][1]] = row; });
@@ -1939,12 +2000,13 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const runKey = String(run.startedAt), tries = state.releaseFixTries || {};
     const rows = releaseFix.rowsToFix(run.rows, runKey, tries);
     if (!rows.length) return;
-    const cwd = await configCheckout();
-    const file = path.join(runsDir(), `release-fix-${runKey}-${Date.now()}.md`);
-    fs.writeFileSync(file, releaseFix.briefFor(rows, { snapshotRef, workRoot: path.dirname(cwd).replace(/\\/g, '/') }));
+    // count the try before the await: two re-checks landing together started two agents on the same blocker
     const next = { ...tries };
     for (const r of rows) next[`${runKey}|${r.repo}`] = (next[`${runKey}|${r.repo}`] || 0) + 1;
     push({ releaseFixTries: next }); persist();
+    const cwd = await configCheckout();
+    const file = path.join(runsDir(), `release-fix-${runKey}-${Date.now()}.md`);
+    fs.writeFileSync(file, releaseFix.briefFor(rows, { snapshotRef, workRoot: path.dirname(cwd).replace(/\\/g, '/') }));
     startAgent(cwd, 'Read and follow ' + file.replace(/\\/g, '/'));
     send({ type: 'toast', text: `Fixing ${rows.map(r => r.label || r.repo).join(', ')} before signing` });
   }
@@ -2038,6 +2100,9 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
       case 'releasesRcRelease': releaseRc().catch(e => { if (state.releaseRun) push({ releaseRun: { ...state.releaseRun, running: false } }); send({ type: 'toast', text: 'Release failed: ' + (e.message || 'error') }); }); return true;
       case 'releasesPromoteFlags': promoteFlagsNow(String(msg.id)).catch(e => flagFail(String(msg.id), e)); return true;
       case 'holdSet': setHold(msg.repo, msg.branch, msg.note).catch(e => send({ type: 'toast', text: 'Hold failed: ' + e.message })); return true;
+      // the bar shows the outcome: a failure as pauseErr (inline, its form kept), a success as the new relPause
+      case 'relPauseSet': setPause(msg.until || null, msg.note).then(() => push({ pauseErr: null }), async (e) => { await livePause().catch(() => {}); push({ pauseErr: { text: e.message, at: Date.now() } }); }); return true;
+      case 'relPauseLift': liftPause(msg.seenAt || null).then(() => push({ pauseErr: null }), e => push({ pauseErr: { text: e.message, at: Date.now() } })); return true;
       case 'holdLift': liftHold(String(msg.id)).catch(e => send({ type: 'toast', text: 'Lift failed: ' + e.message })); return true;
       // the picker's branch boxes: a repo's branches (cached for the session)
       case 'releasesBranches': branchesOf(msg.repo).catch(() => {}); return true;
@@ -2192,11 +2257,14 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
         candidate: c.level ? { level: c.level, headline: c.headline, released: !!c.released, run: c.evidence && c.evidence.runUrl, shas: Object.fromEntries(Object.entries(c.shas || {}).map(([r, v]) => [r, v.sha.slice(0, 9)])) } : (c.error ? { error: c.error } : null),
         releases: items.map(m => ({ id: m.id, env: m.env || 'prod', status: m.status, repos: m.repos.map(r => ({ label: r.label, repo: r.repo, pr: r.pr && r.pr.number, merged: !!r.mergeSha, closed: !!r.closed,
           signers: r.signers || [], deploy: r.deploy ? { state: r.deploy.state, url: r.deploy.url || null } : null, backMerge: r.backMerge || null })) })),
+        paused: pauseActive(state.relPause) ? state.relPause : null,
         releaseAll: state.releaseAll ? { running: !!state.releaseAll.running, id: state.releaseAll.id, status: state.releaseAll.status, detail: state.releaseAll.detail, wave: state.releaseAll.wave, waves: state.releaseAll.waves } : null,
       };
     },
     open: () => releaseRc(),
     sign: () => signRelease(),
+    // on: pause prod releases until `until` (ISO; default 18:00 the next day); off: resume
+    pause: (on, until, note) => (on ? setPause(until, note) : liftPause().then(() => null)),
     all: (id) => releaseAll(id || null),
     // re-run every failed deploy of a release (a full re-run: a startup failure has no jobs to re-run)
     async rerunFailed(id) {

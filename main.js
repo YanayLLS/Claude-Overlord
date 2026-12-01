@@ -10,6 +10,7 @@ const net = require('net');
 let autoUpdater = null; // electron-updater: packaged builds only, loaded on app ready (setupAutoUpdater)
 const pty = require('node-pty');
 const wt = require('./worktree');
+const holders = require('./worktree-holders');
 const { planRedirect, planShellRedirect } = require('./feature-redirect');
 const nodeReq = require('./node-req');
 const featureEnvLib = require('./feature-env');
@@ -67,6 +68,17 @@ function focusMainWindow() {
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
   try { app.focus({ steal: true }); } catch {}
+}
+
+// Another app asked (agent_focus): Windows refuses focus to a background process, so the window goes
+// topmost for a moment, which lifts it above the caller, then focuses.
+function raiseOverOtherApps() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  focusMainWindow();
+  mainWindow.setAlwaysOnTop(true);
+  mainWindow.moveTop();
+  mainWindow.focus();
+  setTimeout(() => { if (!mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(false); }, 300);
 }
 
 // ── Constants ──────────────────────────────────────────
@@ -151,15 +163,15 @@ const prGate = require('./pr-gate');
 const { sessionSwitchKind } = require('./resume-core');
 const { interruptedBy } = require('./interrupt-core');
 const { promptKey, recordHasPrompt, linesHavePrompt } = require('./follow-core');
-const { applyBgRecord } = require('./bg-core');
+const { applyBgRecord, busyBgCount } = require('./bg-core');
 const { unsettledJobFor } = require('./daemon-jobs');
 const { applyAskRecord, liveTurnIn, dialogAtEnd } = require('./ask-core');
 const { themeOf, titleBarColors } = require('./theme-core');
 // 'waiting' only when at the prompt AND no background shell/agent is still going
-const shownStatus = (a) => (a.isWaiting && !a.bgTasks?.size ? 'waiting' : 'active');
+const shownStatus = (a) => (a.isWaiting && !busyBgCount(a.bgTasks, a.fullText) ? 'waiting' : 'active'); // background shells alone don't count: the CLI calls that turn done
 const { parseState } = require('./state-core');
 const { scanSessions, mergeRecovered, listSessions } = require('./recover-core');
-const { makeSender } = require('./send-queue');
+const { makeSender, cliFrozen } = require('./send-queue');
 const { normalizePasteText } = require('./paste-core');
 const { KBD_SRC, hwndOf, cscPath, kbdExeName, kbdPowershell } = require('./kbd-core');
 const { migrateLegacy } = require('./state-dir');
@@ -514,11 +526,23 @@ function syncRemoteControl() {
       const isOn = tail.lastIndexOf('Disconnectthissession') > tail.lastIndexOf('EnableRemoteControl');
       const keys = isOn === want ? '\x1b' : want ? '\r' : '\x1b[A\x1b[A';
       try { t.write(keys); if (keys.startsWith('\x1b[A')) setTimeout(() => { try { t.write('\r'); } catch {} }, 400); } catch {}
-      setTimeout(() => { a.rc = want; a._rcSyncing = false; }, 1000);
+      setTimeout(() => { a.rc = want; a.rcTitle = undefined; a._rcSyncing = false; }, 1000); // a new remote session: syncRemoteTitle names it
     }, 1500);
   }
 }
-setInterval(syncRemoteControl, 5000);
+// The remote session (Claude app / claude.ai/code) keeps the CLI's own name: "<host>-adj-noun"
+// when Remote Control was switched on mid-chat, or the first prompt. Only /rename retitles it,
+// so type /rename <Overlord's title> into an idle agent whenever the two differ. The CLI then
+// writes a custom-title equal to the ai-title, which readSessionTitle doesn't count as custom.
+function syncRemoteTitle() {
+  for (const [id, a] of agents) {
+    const t = terminals.get(id);
+    const title = String(a.title || '').replace(/[\r\n]/g, ' ').trim();
+    if (!t || !a.rc || !title || a.rcTitle === title || a._rcSyncing || !a.claudeReady || !a.isWaiting || a.permSent || a.ptyPerm || a.crashed || inputBuffers.get(id)) continue;
+    try { t.write(`/rename ${title}\r`); a.rcTitle = title; } catch {}
+  }
+}
+setInterval(() => { syncRemoteControl(); syncRemoteTitle(); }, 5000);
 const agents = new Map();
 const terminals = new Map();
 // The size the renderer last asked for, per agent. A respawned pty (resume, crash
@@ -700,6 +724,7 @@ function send(data) {
   if (data.type === 'stats') lastStatsSent.set(data.id, JSON.stringify(data.stats));
   // Status trail: each change of an agent's dot, with the code line that caused it — the
   // evidence for "why does this row show the wrong state" (see ~/.overlord/overlord.log).
+  if (data.type === 'status') { const a = agents.get(data.id); if (a) data.bg = busyBgCount(a.bgTasks, a.fullText); } // background shells/agents running: the renderer's quiet-terminal check mustn't call it idle
   if (data.type === 'status' && lastStatusSent.get(data.id) !== data.status) {
     const a = agents.get(data.id);
     flog(`status ${data.id} "${(a?.title || '').slice(0, 30)}" ${lastStatusSent.get(data.id) || '-'} -> ${data.status} tools=${a?.toolIds?.size ?? '?'} bg=${a?.bgTasks?.size ?? 0} at ${(new Error().stack.split('\n')[2] || '').trim().replace(/^at /, '')}`);
@@ -1129,7 +1154,7 @@ function extractSpinnerText(id, data) {
       let text = t.replace(/^.\s*/, '').trim();
       if (text && text.length > 1) {
         // Completion messages like "Sautéed for 36s" or "Cooked for 2m 44s" mean the turn is done — clear spinner
-        if (/\bfor\s+\d+[smh]/i.test(text)) {
+        if (timelineCore.spinnerDone(text)) {
           const a = agents.get(id);
           if (a) {
             if (a.spinnerText) { a.spinnerText = ''; send({ type: 'spinnerText', id, text: '' }); }
@@ -1236,6 +1261,12 @@ function chatDeliver(id, text, parts, erase, onSubmit, intoDialog = false) {
     // box that's nothing. 4 s, not 10: the transcript has a sent message within a second or two.
     const t0 = terminals.get(id);
     setTimeout(() => { const a = agents.get(id); if (!e.done && a && a.isWaiting && terminals.get(id) === t0 && cliReady(id)) { flog('agent ' + id + ': a sent message not in the transcript after 4s idle - Enter again'); try { t0.write('\r'); } catch {} } }, 4000);
+    // Still not there: the CLI froze (2026-11-30: one sat 50 min showing idle, every message typed into it lost). Restart
+    // it like a crash: the resume tells Claude, and this message goes again into the new CLI (resendUnconfirmed).
+    setTimeout(() => { const a = agents.get(id); let mtimeMs = 0; try { mtimeMs = fs.statSync(a.jsonlFile).mtimeMs; } catch {}
+      if (e.done || !a || terminals.get(id) !== t0 || !cliFrozen({ now: Date.now(), sentAt: e.at, liveTurnAt: a.liveTurnAt, mtimeMs })) return;
+      flog('agent ' + id + ': CLI frozen (a sent message unanswered 30s, no turn timer, quiet transcript) - restarting it');
+      a._frozen = true; killPty(t0); }, 30000);
   } };
   e.resend = () => { if (e.done || ++e.tries > 3) return; if (parts) cliSend.parts(id, parts, 0, opts); else cliSend.prompt(id, text, 0, onSubmit, opts); };
   if (parts) cliSend.parts(id, parts, erase, opts); else cliSend.prompt(id, text, erase, onSubmit, opts);
@@ -1301,11 +1332,16 @@ function resolveRef(cwd, file, cb) {
     chatFileCache.set(cwd, { at: Date.now(), files }); pick(files);
   });
 }
-// Markdown opens in Overlord's own viewer; anything else at the line in VS Code (code --goto), else with the default app.
+// ponytail: NUL byte in the first 8 KB = binary; same heuristic git uses.
+function isBinaryFile(p) {
+  try { const fd = fs.openSync(p, 'r'); try { const b = Buffer.alloc(8192); return b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).includes(0); } finally { fs.closeSync(fd); } } catch { return false; }
+}
+// Markdown opens in Overlord's own viewer; binaries with their default app; anything else at the line in VS Code (code --goto), else with the default app.
 function openFileAt({ cwd, file, line }) {
   resolveRef(cwd, file, (p) => {
     if (!p) return send({ type: 'toast', text: `Couldn't find ${file}` });
     if (docs && /\.(md|markdown)$/i.test(p)) return docs.openPaths([p]);
+    if (isBinaryFile(p)) return shell.openPath(p).catch(() => {}); // video, image, pdf...: the app Windows uses for it
     execFile('code', ['--goto', `${p}:${Math.max(1, parseInt(line, 10) || 1)}`], { shell: true, windowsHide: true, timeout: 15000 }, (err) => { if (err) shell.openPath(p); });
   });
 }
@@ -1313,7 +1349,7 @@ function openFileAt({ cwd, file, line }) {
 function filePeek({ cwd, file, line, seq, all: whole }) {
   resolveRef(cwd, file, (p) => {
     let lines = [], start = 0;
-    if (p) try { const all = fs.readFileSync(p, 'utf8').split(/\r?\n/), n = Math.max(1, parseInt(line, 10) || 1); if (whole) { start = 1; lines = all.slice(0, 5000).map(s => s.slice(0, 500)); } else { start = Math.max(1, n - 4); lines = all.slice(start - 1, n + 6).map(s => s.slice(0, 300)); } } catch {}
+    if (p && !isBinaryFile(p)) try { const all = fs.readFileSync(p, 'utf8').split(/\r?\n/), n = Math.max(1, parseInt(line, 10) || 1); if (whole) { start = 1; lines = all.slice(0, 5000).map(s => s.slice(0, 500)); } else { start = Math.max(1, n - 4); lines = all.slice(start - 1, n + 6).map(s => s.slice(0, 300)); } } catch {}
     send({ type: 'filePeek', seq, path: p, start, line: parseInt(line, 10) || 0, lines });
   });
 }
@@ -1496,7 +1532,7 @@ function saveState() {
     let jsonlSize = 0;
     try { jsonlSize = fs.statSync(a.jsonlFile).size; } catch {}
     const termProc = terminals.get(id);
-    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
+    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
   }
   const state = { agents: agentEntries, settings };
   try {
@@ -1617,7 +1653,7 @@ function restoreAgents(state) {
       toolIds: new Set(), toolStatuses: new Map(), toolNames: new Map(),
       subToolIds: new Map(), subToolNames: new Map(),
       isWaiting: true, permSent: false, hadTools: false, turnTools: 0, claudeReady: false,
-      lastText: lastText || '', lastPrompt: lastPrompt || '', title: title || '', aiTitle: entry.aiTitle || '', customName: customName || false,
+      lastText: lastText || '', lastPrompt: lastPrompt || '', title: title || '', aiTitle: entry.aiTitle || '', rcTitle: entry.rcTitle, customName: customName || false,
       promptHistory: entry.promptHistory || [], chatHides: Array.isArray(entry.chatHides) ? entry.chatHides : [], titlePending: false, createdAt: createdAt || Date.now(),
       crashCount: 0, cronCount: entry.cronCount || 0, compacting: false, orphanAlive: false, agentName: agentName, spinnerText: '',
       archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null,
@@ -1659,14 +1695,14 @@ function restoreAgents(state) {
     // wait on _restoreSweep so the sweep can never kill a freshly spawned claude.
     // Agents whose Claude is still running in the pty host (app restart) get
     // reattached, not swept: killing them is exactly what the host exists to avoid.
-    const live = new Set((await _ptyHostReady) ? (await ptyHost.list()).map(p => p.key) : []);
+    const live = new Set((await _ptyHostReady) ? (await ptyHost.list().catch(() => [])).map(p => p.key) : []);
     const survivors = agentEntries.filter(({ entry }) => entry.ptyKey && live.has(entry.ptyKey));
     const fresh = agentEntries.filter(x => !survivors.includes(x));
     const paneKeys = termPaneKeys(STATE_DIR); // the Terminals pane's dev servers are not orphans
     for (const key of live) if (!paneKeys.has(key) && !survivors.some(({ entry }) => entry.ptyKey === key)) ptyHost.kill(key); // a spare or closed agent nobody will reattach
     const startTimes = await processStartTimes(survivors.map(({ entry }) => entry.pid));
     for (const { id, entry } of survivors) {
-      const proc = await ptyHost.attach(entry.ptyKey);
+      const proc = await ptyHost.attach(entry.ptyKey).catch(() => null);
       const ag = agents.get(id);
       if (!proc || !ag) continue;
       // Its servers came through the restart with it; the first probe drops any that did not.
@@ -1686,7 +1722,7 @@ function restoreAgents(state) {
           try {
             const r = JSON.parse(l);
             // end_turn = the model finished; turns woken by a teammate message write no turn_duration
-            if (r.type === 'assistant' && r.message?.model !== '<synthetic>') midTurn = r.message?.stop_reason !== 'end_turn'; // not the resume placeholder
+            if (r.type === 'assistant' && r.message?.model !== '<synthetic>') { midTurn = r.message?.stop_reason !== 'end_turn'; const t = (r.message?.content || []).filter(b => b.type === 'text' && b.text).pop(); if (t) ag.fullText = t.text; } // not the resume placeholder; the last reply: "I AM WORKING" keeps its shells/monitors counted
             else if (r.type === 'system' && r.subtype === 'turn_duration') midTurn = false;
             if (Date.parse(r.timestamp) >= since) { applyBgRecord(ag.bgTasks, r); applyAskRecord(ag.askIds, r); }
           } catch {}
@@ -1706,7 +1742,7 @@ function restoreAgents(state) {
       for (const { id } of fresh) { const ag = agents.get(id); if (ag) ag._sessionCleaned = true; }
     })();
     sweep.then(sweepDone, sweepDone);
-    // Cut off by the crash / restart (their Claude didn't survive): offer to tell them and carry on.
+    // Cut off by the crash / restart (their Claude didn't survive): they carry on by themselves.
     const cut = [];
     for (const { id } of fresh) {
       const ag = agents.get(id);
@@ -1715,9 +1751,8 @@ function restoreAgents(state) {
       if (why) cut.push({ id, why });
     }
     let updated = false; try { updated = Date.now() - fs.statSync(UPDATE_MARK).mtimeMs < 30 * 60e3; fs.unlinkSync(UPDATE_MARK); } catch {}
-    // After an update the user chose the restart: no banner, the prewarm spawn's ready detector sends the nudge.
-    if (updated) for (const { id } of cut) agents.get(id)._crashNudge = cutOffNudge('Overlord was updated');
-    else if (cut.length) send({ type: 'interrupted', agents: cut });
+    // No asking: the prewarm spawn's ready detector sends the nudge, so a PC restart picks the work back up unattended.
+    for (const { id } of cut) agents.get(id)._crashNudge = cutOffNudge(updated ? 'Overlord was updated' : 'Overlord or the PC went down');
     await sweep;
     for (const { id, entry } of agentEntries) {
       const agent = agents.get(id);
@@ -1850,13 +1885,14 @@ function handleTermExit(id, exitCode) {
   // Crash = any non-zero exit. Claude dying at the prompt (not mid-tool) is still a crash;
   // the old `wasActive` gate silently let those through as a normal "[Session ended]".
   // A clean exit (user typed /exit, code 0) is still not a crash.
-  const crashed = exitCode !== 0 && exitCode !== undefined;
+  const frozen = !!a._frozen; a._frozen = false; // Overlord killed a frozen CLI (chatDeliver): a crash, whatever the code
+  const crashed = (exitCode !== 0 && exitCode !== undefined) || frozen;
   if (crashed) a.crashed = true; // watchdog must not flip a crashed card to 'waiting'
   // The why: exit code + what the CLI printed last (its error), with ANSI stripped.
   if (crashed) { const b = termBuffers.get(id), tail = b ? b.chunks.slice(-20).join('').slice(-1500) : ''; flog(`agent ${id} "${String(a.title || '').slice(0, 30)}" exited ${exitCode} after ${Math.round((Date.now() - (a._spawnAt || 0)) / 1000)}s: ${JSON.stringify(tail.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b./g, '').replace(/\s+/g, ' ').slice(-700))}`); }
   if (crashed && a.crashCount < MAX_CRASH_RETRIES) {
     a.crashCount++;
-    a._crashNudge = !a.isWaiting || hadBg; // died mid-turn or with background work → tell the resumed Claude to carry on
+    a._crashNudge = frozen ? cutOffNudge('Your Claude process froze') : !a.isWaiting || hadBg; // died mid-turn or with background work → tell the resumed Claude to carry on
     console.log(`[Overlord] Agent ${id} crashed (exit ${exitCode}), auto-resuming (${a.crashCount}/${MAX_CRASH_RETRIES})`);
     send({ type: 'termData', id, data: `\r\n\x1b[33m[Crashed — auto-resuming ${a.crashCount}/${MAX_CRASH_RETRIES}...]\x1b[0m\r\n` });
     send({ type: 'crashed', id, crashCount: a.crashCount, maxRetries: MAX_CRASH_RETRIES });
@@ -1875,15 +1911,6 @@ function handleTermExit(id, exitCode) {
 
 
 const cutOffNudge = (cause) => `${cause} and your session was cut off, so it was resumed. Your running tools, background shells and subagents were killed — check what finished, re-run what did not, and continue from where you left off.`;
-
-function continueInterrupted(ids) {
-  for (const id of ids) {
-    const a = agents.get(id);
-    if (!a || a.archived) continue;
-    a._crashNudge = cutOffNudge('Overlord or the PC went down');
-    if (a.claudeReady) sendCrashNudge(id); else spawnTerminal(id); // not up yet → the ready detector sends it
-  }
-}
 
 function sendCrashNudge(id) {
   const a = agents.get(id), t = terminals.get(id);
@@ -1964,6 +1991,7 @@ function doSpawnTerminal(id, attached) {
   const skip = settings.bypassPermissions ? ' --dangerously-skip-permissions' : '';
   const useResume = hasJsonl && !a._resumeFailed;
   const feat = featureAgentArgs(a.cwd);
+  if (useResume && !attached) a.rcTitle = a.title; // the launch flag names the remote session (syncRemoteTitle)
   const claudeCmd = (useResume ? `${claudeBin(a.title)} --resume ${a.sessionId}${skip}` : `${claudeBin()} --session-id ${a.sessionId}${skip}`) + feat.flags + agentClaudeFlags(id, { cwd: a.cwd });
   const sh = agentShell();
   // /c, not /k: /k left cmd.exe alive after Claude died, so the pty never exited and
@@ -2409,6 +2437,8 @@ function parseLine(id, line) {
     // agents that rename themselves append the same line — so this is the one
     // source that covers both, and it's what /resume displays.
     if (r.type === 'custom-title' && r.customTitle) {
+      a.rcTitle = r.customTitle; // the CLI renamed itself (or was renamed from the phone): the remote already shows it
+      if (r.customTitle === a.aiTitle) return; // Overlord's own /rename to the ai-title (syncRemoteTitle): not a custom name
       if (r.customTitle !== a.title) {
         a.title = r.customTitle;
         a.customName = true;
@@ -2661,7 +2691,7 @@ function readSessionTitle(file) {
         else if (r.type === 'ai-title' && r.aiTitle) ai = r.aiTitle;
       } catch {}
     }
-    return { custom, ai };
+    return { custom: custom === ai ? '' : custom, ai }; // custom === ai: Overlord's own /rename (syncRemoteTitle)
   };
   // Claude re-writes the names near the end on every resume/turn — the tail almost always
   // has them, so a 100 MB transcript isn't read in full just to name the card.
@@ -3044,6 +3074,11 @@ function applyPrFlags(prs) {
   const mutedRepos = new Set(settings.prMutedRepos || []);
   const archived = new Set(settings.prArchived || []);
   const auto = new Set(settings.prAutoMerge || []);
+  if (settings.prAutoMergeAlways) { // panel's "Always": every PR of mine gets armed, new ones too
+    const n = auto.size;
+    for (const p of prs) if (p.mine && !p.isDraft && !p.isCrossRepository && !archived.has(p.key)) auto.add(p.url);
+    if (auto.size !== n) settings.prAutoMerge = [...auto];
+  }
   const nowMs = Date.now();
   const snoozes = settings.prSnoozed || {};
   for (const k of Object.keys(snoozes)) if (snoozes[k] <= nowMs) delete snoozes[k]; // drop expired
@@ -3070,7 +3105,7 @@ const autoMerging = new Set(); // urls whose merge call is in flight
 const autoFixReason = new Map(); // url → why its fixer couldn't start
 function autoPhaseOf(p) {
   const f = autoFixAgents.get(p.url);
-  return autoPhase(p, { fixing: f === 'starting' || !!prClaimFor(p.url), fixFailed: f === 'failed', merging: autoMerging.has(p.url), held: !!releases.holdOn(p.repo, p.baseRef) });
+  return autoPhase(p, { fixing: f === 'starting' || !!prClaimFor(p.url), fixFailed: f === 'failed', merging: autoMerging.has(p.url), held: !!releases.holdOn(p.repo, p.baseRef), keepGreen: !!settings.prAutoNoMerge });
 }
 // The PR row, the panel's "Auto-merge all" and the local API's pr_auto_merge all arm/disarm through here.
 function setPrAutoMerge(urls, on) {
@@ -3110,6 +3145,7 @@ function runAutoMerge(prs, failedRepos = []) {
         .catch(e => { autoFixAgents.delete(url); send({ type: 'toast', text: `Auto-fix ${name} failed: ${e.message || e}` }); });
       continue;
     }
+    if (p.mergeState === 'BEHIND' && ENV_BRANCH.test(p.headRef || '')) continue; // alpha → dev: updating would merge dev into alpha (row: "Behind")
     if (p.mergeState === 'BEHIND' && autoUpdatedSha.get(url) !== p.headSha) {
       autoUpdatedSha.set(url, p.headSha);
       execFile('gh', ['pr', 'update-branch', url], { timeout: 30000, windowsHide: true, shell: process.platform === 'win32' }, (err, _o, stderr) => {
@@ -3117,6 +3153,7 @@ function runAutoMerge(prs, failedRepos = []) {
       });
       continue;
     }
+    if (settings.prAutoNoMerge) continue; // panel's Merge switch off: kept green and up to date, never merged
     const green = (p.checks === 'pass' || p.checks === 'none') && ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(p.mergeState); // UNSTABLE: an older run of a now-green check still counts on GitHub; the panel calls it mergeable too
     if (!green || releases.holdOn(p.repo, p.baseRef) || busy.has(baseOf(p))) continue;
     busy.add(baseOf(p));
@@ -3325,7 +3362,7 @@ function armPrTimer() {
 }
 
 // ── GitHub Actions tracking ───────────────────────────
-const { runState, nextPollDelay, diffNewFailures, fixRunPlan, fixPrPlan, autoPhase, prClaimKey, prOwner, prClaim, prRelease, REPO_RE: WF_REPO_RE } = require('./actions-core');
+const { runState, nextPollDelay, diffNewFailures, fixRunPlan, fixPrPlan, autoPhase, ENV_BRANCH, prClaimKey, prOwner, prClaim, prRelease, REPO_RE: WF_REPO_RE } = require('./actions-core');
 const { git: gitIn, checkoutInfo, aheadOf, aheadSummary } = require('./branch-ahead');
 const WF_FILE_RE = /^[\w.-]+\.ya?ml$/i;
 let actionsTimer = null;
@@ -3590,6 +3627,19 @@ function prActions() {
       const id = await fixPr(r.p, { quiet: true });
       if (typeof id !== 'number') return { error: (id && id.error) || 'The fix agent did not start.' };
       const a = agents.get(id); return { agentId: id, agent: (a && a.agentName) || null };
+    },
+    // The watched-repo list (PR settings), as the local API's pr_repos_*: add switches watching on; release repos stay.
+    repos({ add = [], remove = [] } = {}) {
+      const lc = (r) => r.toLowerCase(), c = settings.prSettings || {}, cur = [...(c.repos || [])], locked = releases.releaseRepos();
+      const bad = [...add, ...remove].find(r => !PR_REPO_RE.test(r)); if (bad) return { error: `not owner/name: ${bad}` };
+      const lock = locked.find(r => remove.some(x => lc(x) === lc(r))); if (lock) return { error: `${lock} is a release repo: the whole team watches it` };
+      if (add.length || remove.length) {
+        const drop = new Set(remove.map(lc)), repos = cur.filter(r => !drop.has(lc(r)));
+        for (const r of add) if (!repos.some(x => lc(x) === lc(r))) repos.push(r);
+        savePrSettings({ ...c, enabled: add.length ? true : !!c.enabled, repos });
+      }
+      const s = settings.prSettings || {};
+      return { enabled: !!s.enabled, repos: [...(s.repos || [])], locked };
     },
     async hide(ref, how, undo, hours) {
       if (!['archive', 'mute', 'snooze'].includes(how)) return { error: 'how must be archive, mute or snooze' };
@@ -4066,6 +4116,8 @@ function refreshAuthStatus(force) {
       if (!err) {
         try {
           _cachedAuthStatus = JSON.parse(stdout.trim());
+          const data = loadAccounts(), real = !credGuard && acctCore.realActive(data, _cachedAuthStatus.email);
+          if (real) { flog('active login is really', real, 'not', data.activeLabel); data.activeLabel = real; saveAccountsFile(data); }
           send({ type: 'accountInfo', ...getCurrentAccountInfo() });
         } catch {}
       }
@@ -4094,6 +4146,14 @@ function getCurrentAccountInfo() {
 }
 
 async function switchAccount(label, auto) {
+      // A saved token near expiry makes the CLI refresh it right after the swap, which the credential
+      // guard below would take for the old login's refresh and undo, leaving a revoked refresh token.
+      // Mint a fresh one first so the new login runs for hours without refreshing. Before the load below:
+      // nothing may await between reading accounts.json and writing it back (see saveMinted).
+      const pre = findAccount(loadAccounts(), label), so = pre?.credentials?.claudeAiOauth;
+      if (so?.refreshToken && !acctCore.validToken(so, Date.now())) {
+        try { await acctCore.mintUsageToken(pre); saveMinted(pre); } catch (e) { flog('switch: refresh of saved login failed:', e.message); }
+      }
       const data = loadAccounts();
       const target = data.accounts.find(a => a.label === label);
       if (!target) return;
@@ -4105,13 +4165,6 @@ async function switchAccount(label, auto) {
           const curIdx = data.accounts.findIndex(a => a.label === data.activeLabel);
           if (curIdx >= 0 && curCreds?.claudeAiOauth?.accessToken) { data.accounts[curIdx].credentials = curCreds; data.accounts[curIdx].meta = getAccountMeta(); }
         } catch {}
-      }
-      // A saved token near expiry makes the CLI refresh it right after the swap, which the credential
-      // guard below would take for the old login's refresh and undo, leaving a revoked refresh token.
-      // Mint a fresh one first so the new login runs for hours without refreshing.
-      const so = target.credentials?.claudeAiOauth;
-      if (so?.refreshToken && !acctCore.validToken(so, Date.now())) {
-        try { await acctCore.mintUsageToken(target); } catch (e) { flog('switch: refresh of saved login failed:', e.message); }
       }
       const fromLabel = data.activeLabel;
       fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(target.credentials, null, 2));
@@ -4180,6 +4233,8 @@ function moveIfIdle(id) {
   a._loginMove = false;
   if (m.nudge) a._crashNudge = 'The usage limit stopped you, so Overlord moved you to another account and resumed this chat.'
     + (m.nudge === 'limit+bg' ? ' Your background shells and subagents were killed — check what finished, re-run what did not, and continue.' : ' Continue from where you left off.');
+  else if (a._resumeNudge) a._crashNudge = a._resumeNudge; // the chat asked for the move mid-task (account_use / account_switch)
+  a._resumeNudge = null;
   a._accountRespawn = true; killPty(t);
   if (![...agents.values()].some(x => x._loginMove)) unguardCreds();
 }
@@ -4213,10 +4268,30 @@ function checkCreds() {
 const acctCore = require('./account-core');
 const findAccount = (data, label) => data.accounts.find(x => x.label === label);
 // Env for an agent's claude: {} = Overlord's own login, null = pinned but no token yet.
+// The token comes from the login's saved refresh token, with all its scopes: the 1-year setup token (agentToken)
+// is inference-only, so artifacts and other claude.ai tools of a pinned chat still ran as the main login.
+// It lives ~8h: the agent restarts onto a fresh one at an idle moment before it runs out.
 function agentAccountEnv(a) {
   if (!a.account) return {};
-  const t = acctCore.validToken(findAccount(loadAccounts(), a.account)?.agentToken, Date.now());
+  const acct = findAccount(loadAccounts(), a.account), oauth = acct?.credentials?.claudeAiOauth;
+  const full = acctCore.validToken(oauth, Date.now());
+  if (full) { renewPinned(a, oauth.expiresAt); return { CLAUDE_CODE_OAUTH_TOKEN: full }; }
+  if (oauth?.refreshToken && !a._mintFailed) return null; // spawnAfterAgentLogin mints one first
+  const t = acctCore.validToken(acct?.agentToken, Date.now());
   return t ? { CLAUDE_CODE_OAUTH_TOKEN: t } : null;
+}
+// ponytail: timer lost when Overlord restarts with the agent still running; it then runs to the token's expiry.
+function renewPinned(a, expiresAt) {
+  clearTimeout(a._renewTimer);
+  a._renewTimer = setTimeout(() => { if (a.account && agents.get(a.id) === a) { a._loginMove = true; moveIfIdle(a.id); } }, Math.max(60000, expiresAt - Date.now() - 2 * 3600000));
+}
+let _pinMint = Promise.resolve(); // one mint at a time: each rotates the login's refresh token
+function mintPinned(label) {
+  return (_pinMint = _pinMint.catch(() => {}).then(async () => {
+    const acct = findAccount(loadAccounts(), label);
+    if (acctCore.validToken(acct?.credentials?.claudeAiOauth, Date.now())) return; // another agent just minted
+    await acctCore.mintUsageToken(acct); saveMinted(acct);
+  }));
 }
 // The browser sign-in `claude setup-token` does, minting a 1-year token for that login.
 let _agentLogin = null; // one at a time
@@ -4247,6 +4322,11 @@ function loginAgentToken(label) {
 }
 function spawnAfterAgentLogin(id) {
   const a = agents.get(id);
+  if (findAccount(loadAccounts(), a.account)?.credentials?.claudeAiOauth?.refreshToken && !a._mintFailed) {
+    mintPinned(a.account).catch((e) => { flog(`agent ${id}: token for ${a.account} failed:`, e.message); a._mintFailed = true; })
+      .then(() => { if (agents.has(id) && !terminals.has(id)) doSpawnTerminal(id); });
+    return;
+  }
   send({ type: 'termData', id, data: `\x1b[33m[Sign in as ${a.account} in the browser to run this agent on that account\u2026]\x1b[0m\r\n` });
   loginAgentToken(a.account).then((ok) => {
     if (!agents.has(id) || terminals.has(id)) return;
@@ -4258,6 +4338,13 @@ function spawnAfterAgentLogin(id) {
     doSpawnTerminal(id);
   });
 }
+// A mint awaits the network, and the accounts.json read before it is stale by then: saving that copy put
+// back an activeLabel switched meanwhile, flipping the main login back (usage polls of the other login did,
+// right after a chat's account_switch). Re-read and write only the minted account's tokens.
+function saveMinted(acct) {
+  const d = loadAccounts(), f = findAccount(d, acct.label);
+  if (f) { f.credentials = acct.credentials; f.usageToken = acct.usageToken; saveAccountsFile(d); }
+}
 // Another login's usage, read with an 8h token from its saved refresh token.
 async function accountUsage(label) {
   const data = loadAccounts(), acct = findAccount(data, label);
@@ -4265,7 +4352,7 @@ async function accountUsage(label) {
   // The active login's saved refresh token is the CLI's: minting from it would revoke the CLI's copy.
   if (label === data.activeLabel) return requestOauthUsage(getApiKey());
   let t = acctCore.validToken(acct.usageToken, Date.now());
-  if (!t) { t = await acctCore.mintUsageToken(acct); saveAccountsFile(data); }
+  if (!t) { t = await acctCore.mintUsageToken(acct); saveMinted(acct); }
   return requestOauthUsage(t);
 }
 
@@ -4273,6 +4360,7 @@ async function accountUsage(label) {
 // no tokens spent — what Claude Code's /usage screen reads). It is undocumented, so any failure
 // falls back to the 1-token header probe below, which only sees the buckets of the model it calls.
 let usageEndpointFailed = false; // log the fallback once, not every poll
+let _usageKey = null; // CLI token of the last usage read
 function fetchUsage() {
   if (usageInFlight) return;
   const apiKey = getApiKey();
@@ -4281,6 +4369,7 @@ function fetchUsage() {
     return;
   }
   usageInFlight = true;
+  if (apiKey !== _usageKey) { if (_usageKey) refreshAuthStatus(true); _usageKey = apiKey; } // the CLI's login changed under us
   requestOauthUsage(apiKey).then((usage) => {
     usageInFlight = false;
     usage.fetchedAt = Date.now();
@@ -4788,6 +4877,64 @@ async function repoCheck(repo) { const [req, v] = await Promise.all([nodeReq.nod
 // Background folder deletions by lower-cased path, so re-creating a just-removed worktree
 // waits for its old folder to go instead of colliding with it halfway.
 const pendingRemovals = new Map();
+// The one delete path for a worktree's folder (and branch): a plain Remove and a cleanup waiting on a merged PR.
+function deleteWorktreeFolder({ repo, path: dest, branch }, deleteBranch) {
+  const key = dest.toLowerCase();
+  // Orphaned dev servers / test runs an agent left in the folder outlive its pty and lock it.
+  const job = holders.releaseDir(dest)
+    .then(pids => { if (pids.length) flog(`worktree ${dest}: stopped ${pids.length} process(es) holding it: ${pids.join(', ')}`); })
+    .then(() => wt.removeWorktree({ repo, dest, branch, deleteBranch: !!deleteBranch }))
+    .catch(e => { flog('removeWorktree cleanup failed:', e); send({ type: 'toast', text: `Cleanup of ${branch} folder failed — remove it manually` }); })
+    .finally(() => { if (pendingRemovals.get(key) === job) pendingRemovals.delete(key); });
+  pendingRemovals.set(key, job);
+  return job;
+}
+
+// Closed worktrees whose branch had an open PR (wt-cleanup.js): folder and branch go once that PR merges.
+const wtCleanup = require('./wt-cleanup');
+// { path: { pr, slug } } for each worktree whose branch has an open PR; the Remove dialog words itself from it.
+async function worktreeRemovePlan(paths) {
+  const plans = {};
+  await Promise.all(paths.map(async (p) => {
+    const entry = findWorktree(p);
+    if (!entry || entry.adopted || !entry.branch) return;
+    const info = await checkoutInfo(entry.path).catch(() => null);
+    const args = info && wtCleanup.prQueryArgs(info.repo, entry.branch);
+    if (!args) return;
+    const res = await ghJson(args, 10000);
+    const pr = wtCleanup.openPrOf(res && res.data);
+    if (pr) plans[p] = { pr, slug: info.repo };
+  }));
+  return plans;
+}
+let cleanupBusy = false;
+async function checkPendingCleanups() {
+  const list = settings.pendingCleanups || [];
+  if (cleanupBusy || !list.length) return;
+  cleanupBusy = true;
+  try {
+    for (const p of list) {
+      const inUse = !!(settings.worktrees || []).find(w => w.path.toLowerCase() === String(p.path).toLowerCase());
+      const args = wtCleanup.prQueryArgs(p.slug, p.branch);
+      const res = inUse || !args ? null : await ghJson(args, 15000);
+      const verdict = wtCleanup.cleanupVerdict(res && res.data, p, inUse || !args);
+      if (verdict === 'wait') continue;
+      settings.pendingCleanups = (settings.pendingCleanups || []).filter(x => x !== p);
+      saveState();
+      if (verdict === 'delete') {
+        deleteWorktreeFolder(p, true);
+        send({ type: 'toast', text: `${p.branch}: PR #${p.pr} merged, branch and worktree deleted` });
+      }
+    }
+  } finally { cleanupBusy = false; }
+}
+const CLEANUP_CHECK_MS = 10 * 60e3;
+let cleanupTimer = null;
+function armCleanupTimer() {
+  if (cleanupTimer) return;
+  setTimeout(checkPendingCleanups, 60e3); // after the boot rush
+  cleanupTimer = setInterval(checkPendingCleanups, CLEANUP_CHECK_MS);
+}
 // startPoint: branch from this commit instead of base (base stays the PR target). install false: the caller installs later.
 async function doCreateWorktree({ repo, branch, base, feature, startPoint, install = true }) {
   branch = wt.safeBranch(branch); // git forbids spaces/special chars in branch names
@@ -5117,7 +5264,8 @@ function featureAgentArgs(cwd) {
     + 'not SendMessage or PEER-SEND. It wakes an agent that is asleep. Only when the user asks you to message that agent.');
   // An agent's own /login is undone by Overlord's credential guard, so a chat stuck on the wrong account switches here.
   notes.push('Claude account: when work must happen as another Claude account (an artifact must belong to another email, '
-    + 'the user says to use or switch to another account), call account_switch of the overlord-browser MCP yourself (account_list shows the saved ones). '
+    + 'the user says to use another account), call account_use of the overlord-browser MCP yourself: it moves only this chat (account_list shows the saved ones). '
+    + 'account_switch changes the login of the whole app: only when the main login hit its usage limit or the user asks to switch Overlord itself. '
     + 'Never /login and never ask the user to: Overlord undoes it.');
   notes.push('Overlord agent watch: when the user asks you to do something once another agent in this Overlord is done, '
     + 'end your reply with a line: WHEN-DONE @AgentName: followed by what to do then (it may continue to the end of your reply). '
@@ -5131,7 +5279,6 @@ function handleIpc(msg) {
   if (docs && docs.handle(msg)) return;
   if (termPane && /^tp:/.test(msg.type || '')) return termPane.handle(msg);
   switch (msg.type) {
-    case 'continueInterrupted': continueInterrupted(msg.ids || []); break;
     case 'createAgent': createAgent(msg.cwd, msg.prompt, undefined, !!msg.prefill); break;
     case 'fixChat': fixChat(msg).catch(e => { flog('fixChat failed:', e); send({ type: 'toast', text: 'Fix chat failed: ' + (e.message || 'error') }); }); break;
     case 'listBranches': {
@@ -5227,18 +5374,26 @@ function handleIpc(msg) {
       const entry = findWorktree(msg.path);
       if (!entry) break;
       stopDevServer(msg.path);
-      for (const [id, a] of agents) { if (a.cwd === msg.path) closeAgent(id); }
+      for (const [id, a] of agents) { if (holders.insideDir(a.cwd, msg.path)) closeAgent(id); } // also agents working in a subfolder
       // Optimistic: drop from state + UI now so it feels instant; deleting node_modules
       // (thousands of files) is slow, so run the actual git worktree removal in the background.
       settings.worktrees = (settings.worktrees || []).filter(w => w.path !== msg.path);
       saveState();
       send({ type: 'settings', settings: publicSettings() });
       if (entry.adopted) { send({ type: 'toast', text: `${path.basename(entry.path)} left the feature; folder kept` }); break; }
-      const key = entry.path.toLowerCase();
-      const job = wt.removeWorktree({ repo: entry.repo, dest: entry.path, branch: entry.branch, deleteBranch: !!msg.deleteBranch })
-        .catch(e => { flog('removeWorktree cleanup failed:', e); send({ type: 'toast', text: `Cleanup of ${entry.branch} folder failed — remove it manually` }); })
-        .finally(() => { if (pendingRemovals.get(key) === job) pendingRemovals.delete(key); });
-      pendingRemovals.set(key, job);
+      const d = msg.defer; // { pr, slug }: its branch has an open PR, so the folder and branch wait for the merge
+      if (d && Number(d.pr) > 0 && wtCleanup.prQueryArgs(d.slug, entry.branch)) {
+        settings.pendingCleanups = wtCleanup.addPending(settings.pendingCleanups, { repo: entry.repo, path: entry.path, branch: entry.branch, slug: d.slug, pr: Number(d.pr), at: Date.now() });
+        saveState();
+        send({ type: 'toast', text: `${entry.branch}: deleted when PR #${Number(d.pr)} merges` });
+        break;
+      }
+      deleteWorktreeFolder(entry, msg.deleteBranch);
+      break;
+    }
+    case 'worktreeRemovePlan': {
+      const paths = (Array.isArray(msg.paths) ? msg.paths : []).filter(p => typeof p === 'string').slice(0, 50);
+      worktreeRemovePlan(paths).catch(() => ({})).then(plans => send({ type: 'worktreeRemovePlan', reqId: msg.reqId, plans }));
       break;
     }
     case 'openSetupLog': {
@@ -5286,7 +5441,7 @@ function handleIpc(msg) {
     case 'closeAgent': closeAgent(msg.id); break;
     case 'archiveAgent': archiveAgent(msg.id); break;
     case 'unarchiveAgent': unarchiveAgent(msg.id); break;
-    case 'renameAgent': { const a = agents.get(msg.id); const t = terminals.get(msg.id); if (a) { a.title = msg.name; a.customName = true; send({ type: 'title', id: msg.id, text: msg.name, customName: true }); saveState(); if (t && !msg.quiet) t.write(`/rename ${msg.name}\r`); } break; } // quiet: Overlord-side name only, no /rename typed into the terminal
+    case 'renameAgent': { const a = agents.get(msg.id); const t = terminals.get(msg.id); if (a) { a.title = msg.name; a.customName = true; send({ type: 'title', id: msg.id, text: msg.name, customName: true }); saveState(); if (t && !msg.quiet) { t.write(`/rename ${msg.name}\r`); a.rcTitle = msg.name; } } break; } // quiet: Overlord-side name only, no /rename typed into the terminal
     case 'clearCustomName': { const a = agents.get(msg.id); if (a) { a.customName = false; a.title = a.aiTitle || ''; send({ type: 'title', id: msg.id, text: a.title, customName: false }); saveState(); } break; }
     // Resume the SAME session after a crash — spawnTerminal re-attaches with
     // `claude --resume <sessionId>`, keeping the conversation. restartAgent (below)
@@ -5807,6 +5962,7 @@ function handleIpc(msg) {
       Object.assign(settings, msg.settings); saveState();
       if ('worldEnabled' in msg.settings) armClickupTimer();
       if ('remoteControl' in msg.settings) syncRemoteControl();
+      if (msg.settings.prAutoMergeAlways || 'prAutoNoMerge' in msg.settings) pollPRs();
       if ('apiEnabled' in msg.settings) { if (settings.apiEnabled) startLocalApi(); else { stopLocalApi(); sendApiState(); } }
       if ('cpuSaving' in msg.settings) { if (!settings.cpuSaving) { for (const [id, a] of agents) if (a.sleeping) queuePrewarm(id); } else for (const a of agents.values()) a._idleSince = 0; } // off: everyone back up, staggered
       if ('terminalsInApp' in msg.settings && termPane) try { termPane.sync(); } catch {}
@@ -6212,10 +6368,15 @@ function apiHost() {
     getAgentRaw: (id) => agents.get(id) || null,
     listAgents: (withArchived) => [...agents.values()].filter(a => withArchived || !a.archived).map(a => apiAgent(a, false)),
     getAgent: (id) => (agents.has(id) ? apiAgent(agents.get(id), true) : null),
-    createAgent: (cwd, prompt) => {
+    createAgent: (cwd, prompt, title, folder) => {
       let dir = false; try { dir = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
       if (!dir) throw new ApiError(400, `not an absolute path to a folder: ${cwd}`);
-      return createAgent(cwd, prompt || undefined, undefined, false, undefined, true); // quiet: an integration's agent opens in the background, focus stays put
+      const id = createAgent(cwd, prompt || undefined, undefined, false, undefined, true); // quiet: an integration's agent opens in the background, focus stays put
+      const a = title && agents.get(id);
+      // Same as a user rename (renameAgent quiet): customName blocks Claude Code's ai-title and the prompt-as-name.
+      if (a) { a.title = title; a.customName = true; send({ type: 'title', id, text: title, customName: true }); saveState(); }
+      if (folder) send({ type: 'agentFolder', id, folder });
+      return id;
     },
     send: (id, text, intoDialog) => { const t = String(text).slice(0, 200000); chatDeliver(need(id), t, null, 0, () => markSessionSwitch(id, t), intoDialog); },
     keys: (id, data) => handleTermInput(need(id), String(data)),
@@ -6223,16 +6384,27 @@ function apiHost() {
     archive: (id) => archiveAgent(need(id)),
     unarchive: (id) => unarchiveAgent(need(id)),
     wake: (id) => wakeAgent(need(id)),
+    focus: (id) => { need(id); raiseOverOtherApps(); send({ type: 'focusFromNotification', id }); },
     close: (id) => closeAgent(need(id)),
     transcript: (id) => getFullTimeline(id),
     screen: (id) => termBufText(id).replace(TERM_ESC_RE, '').replace(/\r(?!\n)/g, '\n'),
     repoCheck: (repo) => repoCheck(repo),
     agentToFeature: (id, name, dryRun) => { need(id); return (dryRun ? agentFeaturePlan(id).then(planSummary) : agentToFeature(id, name)).catch(e => { throw new ApiError(400, e.message); }); },
     featureFromWorktree: (p, name) => featureFromWorktree(p, name).catch(e => { throw new ApiError(400, e.message); }),
-    prAutoMerge: ({ urls, on }) => ({ urls: setPrAutoMerge(urls || prAutoMergeable((settings.prCache || {}).prs).map(p => p.url), on) }),
+    prAutoMerge: ({ urls, on, always, merge }) => {
+      if (typeof merge === 'boolean') { settings.prAutoNoMerge = !merge; saveState(); send({ type: 'settings', settings: publicSettings() }); pollPRs(); }
+      if (typeof always === 'boolean') { settings.prAutoMergeAlways = always; saveState(); send({ type: 'settings', settings: publicSettings() }); }
+      if ((always === false || (typeof merge === 'boolean' && always === undefined)) && !urls) return { urls: [], ...(typeof always === 'boolean' && { always }), ...(typeof merge === 'boolean' && { merge }) }; // a switch alone arms nothing
+      const res = { urls: setPrAutoMerge(urls || prAutoMergeable((settings.prCache || {}).prs).map(p => p.url), on) };
+      if (typeof always === 'boolean') res.always = always;
+      if (typeof merge === 'boolean') res.merge = merge;
+      return res;
+    },
     prList: (o) => prClaimsApi.list(o), prMerge: (pr) => prClaimsApi.merge(pr), prApprove: (pr) => prClaimsApi.approve(pr),
+    releasePause: (on, until, note) => releases.agentApi.pause(on, until, note),
     prFix: (pr) => prClaimsApi.fix(pr), prHide: ({ pr, how, undo, hours }) => prClaimsApi.hide(pr, how, undo, hours),
     accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null })) }; },
+    agentAccount: (id, label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); handleIpc({ type: 'setAgentAccount', id, label }); return { account: agents.get(id).account || null }; },
     accountSwitch: async (label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); await switchAccount(label); return { main: loadAccounts().activeLabel }; },
     prWatch: () => { const c = settings.prSettings || {}; return { enabled: !!c.enabled, repos: [...(c.repos || [])], locked: releases.releaseRepos() }; },
     setPrWatch: ({ enabled, repos }) => savePrSettings({ ...(settings.prSettings || {}), enabled, repos }),
@@ -7181,12 +7353,29 @@ app.whenReady().then(() => {
       return asleep ? `Sent. ${env.toAgent} was asleep (CPU saving): it is resuming and gets the message once ready, usually within a minute.` : `Sent to ${env.toAgent}.`;
     },
   };
-  // account_list / account_switch (mcp/tools.js): a chat switching the main login itself, as the account menu does.
+  // account_list / account_use / account_switch (mcp/tools.js): a chat moving itself, or the main login as the account menu does.
+  const findSaved = (want) => {
+    const d = loadAccounts(), w = want.toLowerCase(), t = d.accounts.find(x => x.label.toLowerCase() === w || (x.email || '').toLowerCase() === w);
+    if (!t) throw new Error(`No saved login ${want}. Saved: ${d.accounts.map(x => x.label).join(', ') || 'none'}. The user adds one in Overlord's account menu.`);
+    return { d, t };
+  };
   const agentAccounts = {
     list: (fromId) => { const d = loadAccounts(), a = agents.get(fromId); return { main: d.activeLabel || null, you: (a && a.account) || d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null })) }; },
+    // account_use: only this chat moves (pinned, as "Run as" in its menu does); the main login and every other agent stay.
+    use: (fromId, want) => {
+      const { d, t } = findSaved(want), a = agents.get(fromId);
+      if (!a) throw new Error('Unknown agent.');
+      const label = t.label === d.activeLabel ? null : t.label; // the main login = unpin
+      if ((a.account || null) === label) return `You already run on ${t.label}.`;
+      flog(`agent ${fromId} account_use -> ${t.label}`);
+      a.account = label; saveState();
+      send({ type: 'agentAccount', id: fromId, account: label });
+      a._loginMove = true; a._resumeNudge = `Overlord moved this chat to the ${t.label} login as you asked. Continue the task.`;
+      moveIfIdle(fromId);
+      return `Only this chat moves to ${t.label}: you restart on it when this turn ends and the chat resumes. The main login and other agents stay as they are.`;
+    },
     switchTo: async (fromId, want) => {
-      const d = loadAccounts(), w = want.toLowerCase(), t = d.accounts.find(x => x.label.toLowerCase() === w || (x.email || '').toLowerCase() === w);
-      if (!t) throw new Error(`No saved login ${want}. Saved: ${d.accounts.map(x => x.label).join(', ') || 'none'}. The user adds one in Overlord's account menu.`);
+      const { d, t } = findSaved(want);
       const a = agents.get(fromId), pinned = a && a.account;
       flog(`agent ${fromId} account_switch -> ${t.label}`);
       if (pinned) { a.account = null; saveState(); send({ type: 'agentAccount', id: fromId, account: null }); }
@@ -7195,6 +7384,7 @@ app.whenReady().then(() => {
         a._loginMove = true; moveIfIdle(fromId); // pinned elsewhere: restart onto the main login
         return `Unpinned: you restart on ${t.label} when this turn ends.`;
       }
+      if (a) a._resumeNudge = `Overlord switched the main login to ${t.label} as you asked. Continue the task.`;
       await switchAccount(t.label);
       send({ type: 'toast', text: `${(a && a.agentName) || 'An agent'} switched the login to ${t.label}` });
       return `Switched the main login to ${t.label}. You restart on it when this turn ends and this chat resumes.`;
@@ -7236,6 +7426,9 @@ app.whenReady().then(() => {
   let _didRestore = false;
   // A chat visual (show_visual: a sandboxed srcdoc iframe) can't send its frame to another page: its HTML is the agent's.
   mainWindow.webContents.on('will-frame-navigate', (e) => { try { if (!e.isMainFrame && e.frame && /^about:srcdoc/.test(e.frame.url || '') && !/^about:/.test(e.url || '')) e.preventDefault(); } catch {} });
+  // A page reload forgets the browser pane, but its native view stays drawn over the chat at the old bounds: hide it.
+  // The reloaded page shows it again (previewToggle) if its pane is open.
+  mainWindow.webContents.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument && preview) preview.hide(); });
   mainWindow.webContents.on('did-finish-load', () => {
     releases.handle({ type: 'releasesClose' }); // a reloaded page has no Releases modal open: stop its live polling
     docs.restore(); // documents left open last time (or before a page reload) come back, unselected
@@ -7245,6 +7438,7 @@ app.whenReady().then(() => {
       // (synchronous, heavy) agent restore below parses every agent's history.
       armPrTimer();
       armActionsTimer();
+      armCleanupTimer();
       restoreAgents(state);
       // Seed the settings copy at boot. Nothing else saves until the user changes
       // something, so on the launch right after an update — exactly when the old
@@ -7267,6 +7461,11 @@ app.whenReady().then(() => {
   mainWindow.webContents.on('before-input-event', (_e, input) => {
     if (input.key === 'F12' && input.type === 'keyDown') {
       mainWindow.webContents.toggleDevTools();
+    }
+    // Ctrl+Alt+Shift+R: full app restart, caught in main so it works even when the renderer is stuck
+    if (input.type === 'keyDown' && input.code === 'KeyR' && input.control && input.alt && input.shift) {
+      _e.preventDefault();
+      quitBecause('full restart asked by Ctrl+Alt+Shift+R'); forceQuit = true; _restarting = true; app.relaunch({ args: relaunchArgs() }); app.quit();
     }
   });
   mainWindow.on('resize', saveWindowBounds);
@@ -7330,7 +7529,7 @@ app.on('before-quit', () => {
   // keeps only the ones mid-turn, so their work finishes and they reattach next launch.
   if (!_restarting) {
     let busy = 0;
-    for (const [id, a] of agents) { const t = terminals.get(id); if (!t || !t.key) continue; if (shownStatus(a) === 'waiting') killPty(t); else busy++; } // background work keeps it alive too
+    for (const [id, a] of agents) { const t = terminals.get(id); if (!t || !t.key) continue; if (a.isWaiting && !a.bgTasks?.size) killPty(t); else busy++; } // background work (shells too: a dev server) keeps it alive
     // An update installs on this quit only if the pty host (Overlord.exe too) can go with it: nothing mid-turn
     // left in it, so stop it now (the installer waits ~1.3s before it looks). With agents mid-turn, their work
     // wins: the update installs on a later quit, or from the update button.

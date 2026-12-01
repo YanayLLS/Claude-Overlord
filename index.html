@@ -997,6 +997,11 @@ button:focus-visible { outline-offset:0; }
 .agent.needs-answer::before { background:var(--peach) !important; }
 .agent.needs-answer:not(.selected) .agent-dot { background:var(--peach) !important; opacity:1; }
 .agent.needs-answer:not(.selected) .agent-status-line { color:var(--peach); }
+/* Collapsed group/feature/folder hiding an agent that needs an answer pulses the same orange, so it can't be missed. */
+.group.asks > .group-header, .feature.asks > .feature-header, .folder.asks > .folder-header { position:relative; background:rgba(250,179,135,.07); }
+.group.asks > .group-header::after, .feature.asks > .feature-header::after, .folder.asks > .folder-header::after { content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  box-shadow:inset 0 0 10px 2px rgba(250,179,135,.5), inset 2px 0 0 var(--peach); animation:needs-answer-flash 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion:reduce) { .group.asks > .group-header::after, .feature.asks > .feature-header::after, .folder.asks > .folder-header::after { animation:none; } }
 @media (prefers-reduced-motion:reduce) { .agent.needs-answer { border-color:var(--peach); } .agent.needs-answer::after { animation:none; } }
 
 /* Done flash — green glow that fades out when agent finishes */
@@ -1179,12 +1184,6 @@ button:focus-visible { outline-offset:0; }
 
 
 /* Toast */
-#interrupt-bar { pointer-events:auto; color:var(--tip-fg); display:flex; align-items:center; gap:10px; bottom:72px; padding:6px 6px 6px 16px; font-size:12.5px; white-space:nowrap; }
-#interrupt-bar .ib-ic { color:var(--yellow); }
-#interrupt-bar .ib-go { font:inherit; font-weight:500; background:var(--accent); color:var(--on-accent); border:none; border-radius:999px; padding:5px 14px; margin-left:4px; cursor:pointer; }
-#interrupt-bar .ib-go:hover { filter:brightness(1.12); }
-#interrupt-bar .ib-x { font:inherit; font-size:16px; line-height:1; width:26px; height:26px; display:grid; place-items:center; background:none; border:none; border-radius:50%; color:var(--dim); cursor:pointer; }
-#interrupt-bar .ib-x:hover { background:var(--hover-strong); color:var(--tip-fg); }
 .toast {
   position:fixed; bottom:36px; left:50%; transform:translateX(-50%) translateY(12px);
   background:var(--bg3); color:var(--green); border:1px solid rgba(166,227,161,.3);
@@ -1566,7 +1565,7 @@ button:focus-visible { outline-offset:0; }
       <div class="help-row"><span class="help-key">Ctrl+N</span><span class="help-desc">New agent in current project</span></div>
       <div class="help-row"><span class="help-key">Ctrl+Alt+1–9</span><span class="help-desc">New agent with saved prefix</span></div>
       <div class="help-row"><span class="help-key">Ctrl+W</span><span class="help-desc">Close selected agent</span></div>
-      <div class="help-row"><span class="help-key">Ctrl+R</span><span class="help-desc">Restart selected agent</span></div>
+      <div class="help-row"><span class="help-key">Ctrl+Alt+Shift+R</span><span class="help-desc">Restart the app</span></div>
       <div class="help-row"><span class="help-key">Ctrl+D</span><span class="help-desc">Duplicate agent (same project, pre-filled prompt)</span></div>
       <div class="help-row"><span class="help-key">Ctrl+A</span><span class="help-desc">Mark all text in the prompt</span></div>
       <div class="help-row"><span class="help-key">Ctrl+L</span><span class="help-desc">Clear terminal display</span></div>
@@ -1623,6 +1622,7 @@ button:focus-visible { outline-offset:0; }
   <div id="confirm-overlay" onclick="confirmResolve(false)">
     <div class="confirm-modal" onclick="event.stopPropagation()">
       <div class="confirm-title" id="confirm-msg"></div>
+      <label id="confirm-check" style="display:none;align-items:center;gap:8px;margin:12px 0 0;cursor:pointer"><input type="checkbox" checked><span></span></label>
       <div class="confirm-actions">
         <button onclick="confirmResolve(false)">Cancel</button>
         <button class="btn-danger" id="confirm-ok" onclick="confirmResolve(true)"></button>
@@ -1800,6 +1800,9 @@ function restoreOpenMenu() {
 }
 function persistProjects() { api.send({ type: 'saveProjects', dirs: [...knownProjects] }); }
 function addKnownProject(cwd) { if (cwd && !knownProjects.has(cwd)) { knownProjects.add(cwd); persistProjects(); } }
+// A removed worktree's folder must not linger as an empty project group.
+// Call it BEFORE sending removeWorktree: main's settings echo would otherwise re-add the paths.
+function forgetProjects(paths) { if (paths.filter(p => knownProjects.delete(p)).length) { persistProjects(); scheduleRender(); } }
 function removeProject(cwd) {
   const live = [...agents].filter(([, a]) => a.cwd === cwd && !a.archived);
   if (live.length && !confirm(`Remove project and close ${live.length} agent${live.length === 1 ? '' : 's'}?\n\n${cwd}`)) return;
@@ -1907,13 +1910,34 @@ function submitProjectConfig() {
   closeWt();
 }
 
+// Which of these worktrees' branches have an open PR (main: worktreeRemovePlan): { path: { pr, slug } }.
+// Those close now and their folder and branch go when the PR merges. No answer in time: plain removal.
+let _removePlanSeq = 0;
+const _removePlanWait = new Map();
+function removePlan(paths) {
+  return new Promise((resolve) => {
+    const reqId = ++_removePlanSeq;
+    const t = setTimeout(() => { _removePlanWait.delete(reqId); resolve({}); }, 12000);
+    _removePlanWait.set(reqId, (plans) => { clearTimeout(t); resolve(plans || {}); });
+    send({ type: 'worktreeRemovePlan', reqId, paths });
+  });
+}
+function onRemovePlan(msg) { const cb = _removePlanWait.get(msg.reqId); if (cb) { _removePlanWait.delete(msg.reqId); cb(msg.plans); } }
+
 async function removeWorktree(path) {
   const w = worktreeAt(path);
   if (!w) return;
-  const ok = await showConfirm(`Remove worktree "${w.branch}"? Its agents will close and its folder will be deleted.`, 'Remove');
+  const plan = (await removePlan([path]))[path];
+  if (plan) {
+    if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, 'Close')) return;
+    forgetProjects([path]);
+    send({ type: 'removeWorktree', path, defer: plan });
+    return;
+  }
+  const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, 'Remove', 'Delete branch');
   if (!ok) return;
-  const delBranch = await showConfirm(`Also delete the branch "${w.branch}"? (Choose No to keep it — e.g. if it has an open PR.)`, 'Delete branch');
-  send({ type: 'removeWorktree', path, deleteBranch: !!delBranch });
+  forgetProjects([path]);
+  send({ type: 'removeWorktree', path, deleteBranch: !!ok.checked });
 }
 
 // ── Features (a worktree spanning multiple repos, same branch name) ──
@@ -1937,14 +1961,14 @@ function featureMenuItems(name) {
     { icon: 'trash', label: 'Remove feature', danger: true, on: `removeFeature('${safe}')` },
   ];
 }
-function featureHeaderHtml(name) {
+function featureHeaderHtml(name, ask) {
   const members = featureMembers(name);
   const key = 'feature:' + name;
   const collapsed = collapsedGroups.has(key);
   const runningCount = members.filter(w => wtRunning.has(w.path)).length;
   const shown = members.filter(w => !hiddenInFeature.has(w.path)).length;
   const summary = `${shown} repo${shown !== 1 ? 's' : ''}${runningCount ? ` · ${runningCount} running` : ''}`;
-  return `<div class="feature${collapsed ? ' collapsed' : ''}" data-top="${escAttr(key)}" ${TOP_DND}><div class="feature-header" draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()" onclick="toggleGroup('${escAttr(key)}')">
+  return `<div class="feature${collapsed ? ' collapsed' : ''}${collapsed && ask ? ' asks' : ''}" data-top="${escAttr(key)}" ${TOP_DND}><div class="feature-header" draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()" onclick="toggleGroup('${escAttr(key)}')">
     <span class="group-chevron">&#x25BC;</span>
     <span class="feature-icon">&#x2726;</span>
     <span class="feature-name">${esc(name)}</span>
@@ -2035,10 +2059,13 @@ function prFeature(name) { featureMembers(name).forEach(w => send({ type: 'creat
 async function removeFeature(name) {
   const m = featureMembers(name);
   if (!m.length) return;
-  const ok = await showConfirm(`Remove feature "${name}" and its ${m.length} worktree(s)? Agents close and folders are deleted.`, 'Remove feature');
+  // One popup: open PR → deleted when it merges; the rest go now, branches too unless unticked.
+  const plans = await removePlan(m.map(w => w.path));
+  const now = m.filter(w => !plans[w.path]).length;
+  const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length ? ' Ones with an open PR wait for the merge.' : ''}`, 'Remove', now ? 'Delete branches' : '');
   if (!ok) return;
-  const del = await showConfirm(`Also delete the "${name}" branch in each repo? (No keeps them — e.g. open PRs.)`, 'Delete branches');
-  m.forEach(w => send({ type: 'removeWorktree', path: w.path, deleteBranch: !!del }));
+  forgetProjects(m.map(w => w.path)); // first: removeWorktree's settings echo would carry the old list and re-add them
+  m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: !!ok.checked }));
 }
 
 let _addRepoFeature = null; // feature name while the Add-repo dialog is open (routes browse result)
@@ -2710,9 +2737,14 @@ function submitPrompt() {
 
 // ── In-app confirm dialog ──
 let _confirmCb = null;
-function showConfirm(message, okLabel) {
+// check: optional label for a ticked-by-default checkbox; then resolves false, or { checked } on OK.
+function showConfirm(message, okLabel, check) {
   return new Promise((resolve) => {
-    _confirmCb = resolve;
+    const box = document.getElementById('confirm-check'), cb = box.querySelector('input');
+    box.style.display = check ? 'flex' : 'none';
+    cb.checked = true;
+    box.querySelector('span').textContent = check || '';
+    _confirmCb = check ? (v => resolve(v && { checked: cb.checked })) : resolve;
     document.getElementById('confirm-msg').textContent = message;
     document.getElementById('confirm-ok').textContent = okLabel || 'OK';
     const el = document.getElementById('confirm-overlay');
@@ -3249,6 +3281,7 @@ const _bootAt = Date.now();
 function silent(a) {
   if (a._id == null) for (const [k, v] of agents) if (v === a) a._id = k;
   let heard; try { heard = lastTermDataAt.get(a._id); } catch { return false; } // declared further down: not yet while the page loads
+  if (a.bg && a.status === 'active' && !a.dead) return false; // waiting on its own background shells/agents: quiet but working
   return !!a.dead || Date.now() - (heard || _bootAt) > 10000;
 }
 // …and the list shows it once it goes quiet: nothing else re-renders a silent agent.
@@ -3389,7 +3422,7 @@ function render() {
     if (feature !== curFeature) {
       if (curFeature !== null) html += `</div></div>`;   // close previous feature body + wrapper
       curFeature = feature;
-      if (feature !== null) html += featureHeaderHtml(feature);
+      if (feature !== null) html += featureHeaderHtml(feature, orderedCwds.some(o => o.feature === feature && groups.get(o.cwd).some(([, a]) => needsAnswer(a))));
     }
     filterMatches += items.length;
     if (feature !== null && hiddenInFeature.has(cwd) && !filterText) continue;
@@ -3426,7 +3459,7 @@ function render() {
     const wtServerBadge = wtEntry && running
       ? `<div class="group-servers"><a class="server-badge running" onclick="event.stopPropagation();openLink('${escAttr(running.url)}')" title="Open ${escAttr(running.url)}">${(() => { const m = /^(?:https?:\/\/)?([^:/]+)(:\d+)?/.exec(running.url) || []; return m[2] ? `<span><span class="srv-host">${esc(m[1])}</span>${esc(m[2])}</span>` : esc(running.url.replace(/^https?:\/\//, '')); })()}<span class="server-menu-btn">&#x2197;</span></a></div>`
       : (wtEntry && wtEntry.status !== 'failed' && wtEntry.status !== 'setup' ? `<a class="wt-port" onclick="event.stopPropagation();openLink('${escAttr(wtUrl)}')" title="Open ${escAttr(wtUrl)}">:${wtEntry.port} &#x2197;</a>` : '');
-    html += `<div class="group${isCollapsed ? ' collapsed' : ''}${wtEntry ? ' is-worktree' : ''}" data-cwd="${escAttr(cwd)}"${feature === null ? ` data-top="${escAttr(solo ? 'feature:' + solo : cwd)}" ${TOP_DND}` : ''}><div class="group-header"${feature === null ? ' draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()"' : ''}${_prefixes.length && cwd === hotkeyCwd() ? ' hot' : ''}" onclick="toggleGroup('${safeCwd}')" ondragover="onGroupDragOver(event,'${safeCwd}')" ondragleave="this.classList.remove('drop-into')" ondrop="onGroupDrop(event,'${safeCwd}')" ${_prefixes.length && cwd === hotkeyCwd() ? 'title="Ctrl+Alt+1–9 starts agents here"' : ''}>
+    html += `<div class="group${isCollapsed ? ' collapsed' : ''}${isCollapsed && items.some(([, a]) => needsAnswer(a)) ? ' asks' : ''}${wtEntry ? ' is-worktree' : ''}" data-cwd="${escAttr(cwd)}"${feature === null ? ` data-top="${escAttr(solo ? 'feature:' + solo : cwd)}" ${TOP_DND}` : ''}><div class="group-header"${feature === null ? ' draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()"' : ''}${_prefixes.length && cwd === hotkeyCwd() ? ' hot' : ''}" onclick="toggleGroup('${safeCwd}')" ondragover="onGroupDragOver(event,'${safeCwd}')" ondragleave="this.classList.remove('drop-into')" ondrop="onGroupDrop(event,'${safeCwd}')" ${_prefixes.length && cwd === hotkeyCwd() ? 'title="Ctrl+Alt+1–9 starts agents here"' : ''}>
       <span class="group-chevron">&#x25BC;</span>
       <div class="group-info${solo ? ' solo-info' : ''}" title="${escAttr(cwd)}">${nameHtml}<span class="group-count">${items.length}</span></div>
       ${wtStatus}
@@ -3591,7 +3624,12 @@ function renderSummaryBar() {
   // tooltip.js moves title into data-tip, so both go.
   if (u) { bar.removeAttribute('title'); delete bar.dataset.tip; } else bar.title = tip.join('\n');
   bar.innerHTML = barHtml;
-  bar.onclick = (e) => { if (e.target.closest('[data-acct-menu]')) return showUsageAcctMenu(e); const m = e.target.closest('[data-meter]'); if (m) openUsageModal(m.dataset.meter); else if (usageView) setUsageView(usageView); else refreshUsage(); };
+  // The bar redraws often (usage, history, agent status; hovering a meter fetches history): a press on a meter
+  // and its release on the redrawn one fire no click at all, so a meter opens on press + release of the same key.
+  const meterKey = (e) => e.target.closest('[data-meter]')?.dataset.meter;
+  bar.onpointerdown = (e) => { bar._downMeter = e.button === 0 && meterKey(e); bar._opened = false; };
+  bar.onpointerup = (e) => { const k = meterKey(e); if (k && k === bar._downMeter) { bar._opened = true; openUsageModal(k); } bar._downMeter = null; };
+  bar.onclick = (e) => { if (e.target.closest('[data-acct-menu]')) return showUsageAcctMenu(e); if (bar._opened || meterKey(e)) return; if (usageView) setUsageView(usageView); else refreshUsage(); };
   bar.classList.add('show');
 }
 
@@ -4777,6 +4815,7 @@ function handleAgentMsg(msg) {
         const was = a.status;
         a.quietSince = msg.status === 'active' ? null : (a.quietSince || Date.now());
         a.status = msg.status;
+        a.bg = msg.bg || 0;
         if (a.crashed !== 'fatal') a.crashed = null; // a stopped agent stays stopped until crashCleared (a real resume)
         if (msg.status === 'active' && was !== 'active') a.activeAt = Date.now();
         // Finished while you were looking elsewhere: a dot on its card until you open it, and (in the Chat view) a toast that jumps there.
@@ -4817,7 +4856,6 @@ function handleAgentMsg(msg) {
     case 'toolsClear': { const a = agents.get(msg.id); if (a) { a.tools.clear(); a.subTools.clear(); scheduleRender(); } break; }
     case 'subToolStart': { const a = agents.get(msg.id); if (a) { let subs = a.subTools.get(msg.parentToolId); if (!subs) { subs = new Map(); a.subTools.set(msg.parentToolId, subs); } subs.set(msg.toolId, { status: msg.status, name: msg.name, done: false }); scheduleRender(); } break; }
     case 'subToolDone': { const a = agents.get(msg.id); if (a) { const subs = a.subTools.get(msg.parentToolId); if (subs) { const t = subs.get(msg.toolId); if (t) t.done = true; } scheduleRender(); } break; }
-    case 'interrupted': showInterrupted(msg.agents); break;
     case 'crashed': { const a = agents.get(msg.id); if (a) { a.crashed = msg.fatal ? 'fatal' : 'resuming'; a.crashCount = msg.crashCount; a.crashMax = msg.maxRetries; if (msg.fatal) markDead(msg.id, `Claude crashed — ${msg.maxRetries} auto-resume attempts failed.`); else { a.dead = null; if (selectedId === msg.id) updateDeadOverlay(); } scheduleRender(); } break; }
     case 'agentFeaturePlan': if (_a2f && _a2f.id === msg.id) { _a2f.plan = msg.plan; _a2f.busy = !!msg.busy; _a2f.error = msg.error; a2fRender(); } break;
     case 'agentCwd': { const a = agents.get(msg.id); if (a) { a.cwd = msg.cwd; scheduleRender(); } break; } // converted to a feature: its card moves there
@@ -4827,8 +4865,9 @@ function handleAgentMsg(msg) {
     case 'permClear': { chatUi.dropToast(msg.id); const a = agents.get(msg.id); if (askFlip && msg.id === selectedId && termTab === 'terminal') switchTermTab('conversation'); if (a) { for (const t of a.tools.values()) t.perm = false; scheduleRender(); } break; }
     case 'spinnerText': { const a = agents.get(msg.id); if (a && a.spinnerText !== msg.text) { a.spinnerText = msg.text; const el = document.querySelector(`.agent[data-id="${msg.id}"] .status-verb`); if (el && agentStatus(a) === 'active') el.textContent = msg.text; if (msg.id === selectedId && termTab === 'conversation') scheduleConv(); } break; }
     case 'preview': { const a = agents.get(msg.id); if (a) { a.preview = msg.text; scheduleRender(); } break; }
-    case 'prompt': { const a = agents.get(msg.id); if (a) { a.prompt = msg.text; if (selectedId === msg.id) { const t = a.customName ? a.title : msg.text; const np = a.agentName ? a.agentName + ' \u2014 ' : ''; document.getElementById('term-title').textContent = np + t + ' \u2014 ' + pathLabel(a.cwd || ''); document.getElementById('term-name-chip').textContent = t; } scheduleRender(); } break; }
+    case 'prompt': { const a = agents.get(msg.id); if (a) { a.prompt = msg.text; if (a.status === 'active' && a.activeAt) a.activeAt = Date.now(); /* sent while it still showed active (background shells): a new turn, a new clock */ if (selectedId === msg.id) { const t = a.customName ? a.title : msg.text; const np = a.agentName ? a.agentName + ' \u2014 ' : ''; document.getElementById('term-title').textContent = np + t + ' \u2014 ' + pathLabel(a.cwd || ''); document.getElementById('term-name-chip').textContent = t; } scheduleRender(); } break; }
     case 'promptHistory': { const a = agents.get(msg.id); if (a) { a.prompts = msg.prompts; a.promptNavIdx = -1; /* -1 = at bottom; the buffer scan owns the real range */ if (selectedId === msg.id) updatePromptNav(); } break; }
+    case 'agentFolder': { const a = agents.get(msg.id); if (!a || !folderKey(a)) break; const r = folderNamed(agentFolders[a.cwd], msg.folder); setFolders(a.cwd, setFolder(r.list, folderKey(a), r.id)); scheduleRender(); break; }
     case 'title': { const a = agents.get(msg.id); if (a) { if (a.customName && msg.customName === undefined) break; a.title = msg.text; if (msg.customName !== undefined) a.customName = !!msg.customName; if (selectedId === msg.id) { const t = a.prompt || msg.text; const np = a.agentName ? a.agentName + ' \u2014 ' : ''; document.getElementById('term-title').textContent = np + t + ' \u2014 ' + pathLabel(a.cwd || ''); document.getElementById('term-name-chip').textContent = t; } scheduleRender(); } break; }
     case 'agentNameChanged': { const a = agents.get(msg.id); if (a) { a.agentName = msg.agentName; if (selectedId === msg.id) document.getElementById('term-agent-name').textContent = termAgentLabel(a); scheduleRender(); } break; }
     case 'stats': { const a = agents.get(msg.id); if (a) {
@@ -4965,6 +5004,7 @@ function handleAgentMsg(msg) {
     case 'dictation': chatComposer.onDictation(msg); break;
     case 'clipboardImageSaved': chatComposer.onImageSaved(msg); break;
     case 'repoChecks': onRepoChecks(msg.checks); break;
+    case 'worktreeRemovePlan': onRemovePlan(msg); break;
     case 'agentSteps': case 'bgTail': case 'gitDiff': case 'filePeek': case 'gitReverted': case 'cliSent': case 'sendFailed': chatUi.onMsg(msg); break;
     case 'searchResults': renderSearchResults(msg.results, msg.query); break;
     case 'timelineEvent': handleTimelineEvent(msg); break;
@@ -5489,19 +5529,6 @@ function showImagePop(src, ev, tag) {
 }
 function hideImagePop() { for (const i of ['image-pop', 'image-tag-hl']) { const e = document.getElementById(i); if (e) e.style.display = 'none'; } }
 
-// Agents a crash / PC restart cut off mid-task: one click tells them and they carry on.
-function showInterrupted(list) {
-  document.getElementById('interrupt-bar')?.remove();
-  const el = document.createElement('div');
-  el.id = 'interrupt-bar'; el.className = 'toast show';
-  const names = list.map(x => `${agents.get(x.id)?.agentName || x.id} — ${x.why}`).join('\n');
-  el.innerHTML = `<span class="ib-ic">⚠</span><span class="ib-txt">${list.length} agent${list.length > 1 ? 's' : ''} cut off</span><button class="ib-go">Continue all</button><button class="ib-x" aria-label="Dismiss">&times;</button>`;
-  el.querySelector('.ib-txt').title = names;
-  el.querySelector('.ib-go').onclick = () => { window.api.send({ type: 'continueInterrupted', ids: list.map(x => x.id) }); el.remove(); showToast(`Told ${list.length} to continue`); };
-  el.querySelector('.ib-x').onclick = () => el.remove();
-  document.body.appendChild(el);
-}
-
 // Settings → Local API. The token never reaches this page (main copies it, see apiCopy); only its last 4 characters.
 let apiFile = '';
 // Inline result where the user clicked: the icon (and a button's label) shows a check for 1.5 s; screen readers hear it.
@@ -5600,6 +5627,8 @@ function applySettings(s) {
   catalogUi.setConfig(s); syncCatalogSettings(s);
   if ('prFire' in s) { prFire = s.prFire !== false; const c = document.getElementById('chk-pr-fire'); if (c) c.checked = prFire; applyPrHeat(); }
   if ('prShowAll' in s) prShowAll = !!s.prShowAll;
+  if ('prAutoMergeAlways' in s) prAutoAlways = !!s.prAutoMergeAlways;
+  if ('prAutoNoMerge' in s) prAutoNoMerge = !!s.prAutoNoMerge;
   if (s.prSettings) {
     prSettings = s.prSettings;
     selectedRepos = new Set(prSettings.repos || []);
@@ -5737,12 +5766,8 @@ document.addEventListener('keydown', (e) => {
     if (el) renameAgent(selectedId, el);
     return;
   }
-  // Ctrl+R to restart selected agent
-  if (key === 'r' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
-    e.preventDefault();
-    if (selectedId && agents.has(selectedId)) restartAgent(selectedId);
-    return;
-  }
+  // Ctrl+R does nothing: it used to restart the agent, too easy to hit by accident. Swallowed so it never reloads the window.
+  if (key === 'r' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); return; }
   // Ctrl+L to clear terminal display
   if (key === 'l' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
@@ -6519,7 +6544,12 @@ const PR_AUTO_PH = {
   updating: ['Updating', 'busy', PR_SPIN, 'Updating the branch'], merging: ['Merging', 'busy', PR_SPIN, 'Merging'],
   review: ['Needs review', 'y', PR_PERSON, 'Merges once approved'], held: ['Base held', 'y', PR_LOCK, 'Held by a teammate'],
   stuck: ['Retry fix', 'act', PR_RETRY, "The fix agent couldn't start"],
+  behind: ['Behind', 'y', '<path d="M12 5v14M6 13l6 6 6-6"/>', "An env branch isn't updated for you: update it by hand"],
+  green: ['Green', 'g', '<path d="M5 12.5l4.5 4.5L19 7.5"/>', "Checks pass · merge it yourself"], // Merge switch off: kept green, never merged
 };
+const PR_SHIELD = '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/>'; // keep green
+const prAmIc = () => prAutoNoMerge ? PR_SHIELD : PR_WATCH;
+const prAmWord = () => prAutoNoMerge ? 'Keep green' : 'Auto-merge';
 var prAutoUndo = new Map(); // url → timer: a just-cancelled PR shows Undo for 8s
 function prAutoCtl(p, u) {
   if (!p.mine || p.isDraft || p.isCrossRepository) return '';
@@ -6527,17 +6557,20 @@ function prAutoCtl(p, u) {
   if (readyNow && !p.autoMerge) return ''; // Merge now is the job
   const arm = `event.stopPropagation();setPrAutoMerge('${u}',true)`, id = `data-am="${escapeHtml(p.url)}"`;
   if (p.autoMerge) {
-    const ph = PR_AUTO_PH[p.autoPhase] ? p.autoPhase : readyNow ? 'merging' : 'waiting', [lbl, look, ic, tip0] = PR_AUTO_PH[ph];
+    const ph = PR_AUTO_PH[p.autoPhase] ? p.autoPhase : readyNow ? (prAutoNoMerge ? 'green' : 'merging') : 'waiting', [lbl, look, ic, tip1] = PR_AUTO_PH[ph];
+    const tip0 = ph === 'waiting' && prAutoNoMerge ? 'Fixes it if checks fail' : tip1;
+    if (ph === 'green' && mi.enabled) // kept green and mergeable: Merge is yours to press; the pressed shield stops keeping it green
+      return `<span class="pr-amsplit">${prActionBtn(p, u)}<button class="pr-approve pr-am-ic on" ${id} aria-pressed="true" aria-label="Stop keeping green" title="Kept green · click to stop" onclick="event.stopPropagation();setPrAutoMerge('${u}',false)">${prSvg(PR_SHIELD)}</button></span>`;
     const hold = ph === 'held' && prHoldOn(p), tip = ph === 'stuck' && p.autoReason ? p.autoReason : hold ? `Held by @${hold.by}` : tip0;
     const st = ph === 'stuck'
       ? `<button class="st" ${id} title="${escapeHtml(tip)}" onclick="event.stopPropagation();prAutoRetry('${u}')">${prSvg(ic)}${lbl}</button>`
       : `<span class="st" aria-live="polite" title="${escapeHtml(tip)}">${prSvg(ic)}${lbl}</span>`;
-    return `<span class="pr-am armed l-${look}">${st}<button class="cx" ${ph === 'stuck' ? '' : id} aria-label="Cancel fix &amp; merge" onclick="event.stopPropagation();setPrAutoMerge('${u}',false)">${prSvg(PR_X)}</button></span>`;
+    return `<span class="pr-am armed l-${look}">${st}<button class="cx" ${ph === 'stuck' ? '' : id} aria-label="Cancel ${prAmWord().toLowerCase()}" onclick="event.stopPropagation();setPrAutoMerge('${u}',false)">${prSvg(PR_X)}</button></span>`;
   }
   if (prAutoUndo.has(p.url)) return `<button class="pr-approve pr-am undo" ${id} aria-label="Undo cancel" title="Undo cancel" onclick="${arm}">${prSvg('<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-2"/>')}Undo<i></i></button>`;
   if (mi.enabled) // Merge works now, checks still run: Merge stays first; the outline ⏱ is the same arm control as elsewhere
-    return `<span class="pr-amsplit">${prActionBtn(p, u)}<button class="pr-approve pr-am-ic" ${id} aria-pressed="false" aria-label="Auto-merge" title="Auto-merge" onclick="${arm}">${prSvg(PR_WATCH)}</button></span>`;
-  return `<button class="pr-approve pr-am" ${id} aria-pressed="false" onclick="${arm}">${prSvg(PR_WATCH)}Auto-merge</button>`;
+    return `<span class="pr-amsplit">${prActionBtn(p, u)}<button class="pr-approve pr-am-ic" ${id} aria-pressed="false" aria-label="${prAmWord()}" title="${prAmWord()}" onclick="${arm}">${prSvg(prAmIc())}</button></span>`;
+  return `<button class="pr-approve pr-am" ${id} aria-pressed="false" onclick="${arm}">${prSvg(prAmIc())}${prAmWord()}</button>`;
 }
 function prActionBtn(p, u) {
   if (p.mine) {
@@ -6690,7 +6723,9 @@ function prDropdownHead() {
   const scope = scopeIdle ? '' : `<span class="pr-scope">${seg('all', 'All', 'Every open PR')}${seg('dev', 'Into dev', 'Only PRs merging into dev')}${seg('norel', 'Hide releases', 'Hide PRs into alpha, staging, master, main and prod')}</span>`;
   const autoN = prAutoAllList().length;
   return `<div class="pr-dhead"><span>Pull requests</span>${who}${scope}<span class="pr-dhead-btns">`
-    + (autoN > 1 ? `<button class="pr-approve pr-am pr-am-all" title="Fix &amp; merge all ${autoN} of your PRs" onclick="event.stopPropagation();prAutoMergeAll()">${prSvg(PR_WATCH)}Auto-merge all<em>${autoN}</em></button>` : '')
+    + `<span class="pr-am-grp"><label class="pr-am-always" title="${prAutoNoMerge ? 'Keep every PR of yours green' : 'Fix &amp; merge every PR of yours'}, new ones too" onclick="event.stopPropagation()"><input type="checkbox"${prAutoAlways ? ' checked' : ''} onchange="setPrAutoAlways(this.checked)">${prSvg(prAmIc())}Always</label>`
+    + `<button class="pr-am-mode" aria-pressed="${!prAutoNoMerge}" title="${prAutoNoMerge ? 'Keeps them green, never merges' : 'Merges once green'}" aria-label="Merge when green" onclick="event.stopPropagation();setPrAutoNoMerge(${!prAutoNoMerge})">${PR_MERGE_SVG}</button></span>`
+    + (!prAutoAlways && autoN > 1 ? `<button class="pr-approve pr-am pr-am-all" title="${prAmWord()} all ${autoN} of your PRs" onclick="event.stopPropagation();prAutoMergeAll()">${prSvg(prAmIc())}${prAmWord()} all<em>${autoN}</em></button>` : '')
     + (prState.prs.some(p => p.archived) ? `<button class="pr-refresh" title="${prCollapsed.has('__archived_open__') ? 'Hide' : 'Show'} archived" style="opacity:${prCollapsed.has('__archived_open__') ? 1 : .45}" onclick="event.stopPropagation();togglePrRepo('__archived_open__')">📦</button>` : '')
     + (window.releasesUi && releasesUi.holdBranches().length ? `<button class="pr-refresh" title="Hold a branch: ask the team not to merge into it until your deploy is out" style="opacity:${prHoldForm ? 1 : .6}" onclick="event.stopPropagation();prHoldToggle()">${prPauseIc(13)}</button>` : '')
     + `<button class="pr-refresh" title="Refresh now" onclick="event.stopPropagation();refreshPrs(this)">↻</button>`
@@ -7202,6 +7237,22 @@ function setPrAutoMerge(url, on) {
 // Header "Auto-merge all": my visible PRs whose row offers Auto-merge (or Merge — arming lands those too)
 function prAutoAllList() {
   return prMenuList().filter(p => prInScope(p) && p.mine && !p.isDraft && !p.isCrossRepository && !p.autoMerge && !p.archived && !p.muted && !p.repoMuted && !p.snoozed);
+}
+// Header "Always" tick: main.js arms every PR of mine on each poll, new ones too
+var prAutoAlways = false;
+// Header Merge switch: off = armed PRs are only kept green (main.js runAutoMerge stops before update/merge)
+var prAutoNoMerge = false;
+function setPrAutoNoMerge(on) {
+  prAutoNoMerge = on;
+  for (const p of prState.prs || []) if (p.autoMerge && ['green', 'merging', 'review', 'held', 'updating'].includes(p.autoPhase)) p.autoPhase = null; // re-derived next poll
+  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  api.send({ type: 'saveSettings', settings: { prAutoNoMerge: on } });
+}
+function setPrAutoAlways(on) {
+  prAutoAlways = on;
+  if (on) prAutoMergeAll(); // rows flip now, not on the next poll
+  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  api.send({ type: 'saveSettings', settings: { prAutoMergeAlways: on } });
 }
 function prAutoMergeAll() {
   const urls = prAutoAllList().map(p => p.url);

@@ -174,21 +174,30 @@
   }
   function onInput(e) {
     if (!chat()) return;
-    // Typing brings the chat to its latest message, so you answer what you can see.
-    const c = document.getElementById('conversation');
-    if (c && c.scrollHeight - c.scrollTop - c.clientHeight > 40) c.scrollTo({ top: c.scrollHeight, behavior: 'smooth' });
     linkify.pasted = e.inputType === 'insertFromPaste';
     if (linkify.pasted || /\s/.test(e.data || '') || e.inputType === 'insertLineBreak') { const was = e.target.value; linkify(e.target); if (e.target.value !== was) syncHl(); }
     if (resumeCheck(e.target)) return;
     const m = atQuery(e.target), a = agents.get(selectedId);
     if (!m || !a) return closeAt();
-    at = { kind: m.kind, start: m.start, q: m.q, files: at && at.kind === m.kind ? at.files : [], sel: 0 };
-    if (m.kind === '@') api.send({ type: 'chatFiles', id: selectedId, cwd: a.cwd, q: m.q, seq: ++atSeq });
-    else { if (!catalog.has(a.cwd)) api.send({ type: 'catalog', cwd: a.cwd }); at.files = slashMatches(a.cwd, m.q); drawAt(); }
+    const opening = !at || at.kind !== m.kind;
+    at = { kind: m.kind, start: m.start, q: m.q, files: opening ? [] : at.files, sel: 0 };
+    if (m.kind === '@') { if (opening) at.files = agentHits(m.q); api.send({ type: 'chatFiles', id: selectedId, cwd: a.cwd, q: m.q, seq: ++atSeq }); }
+    // rescan each time the list opens, so a skill made since shows without a restart (cached list shows meanwhile)
+    else { if (opening) api.send({ type: 'catalog', cwd: a.cwd }); at.files = slashMatches(a.cwd, m.q); drawAt(); }
   }
   function onFiles(msg) {
     if (!at || at.kind !== '@' || msg.seq !== atSeq || msg.id !== selectedId) return;
-    at.files = msg.files || []; at.sel = 0; drawAt();
+    at.files = agentHits(at.q).concat(msg.files || []); at.sel = 0; drawAt();
+  }
+  // Your other agents whose @name matches, listed above the files: picking one mentions it (shares its chat).
+  function agentHits(q) {
+    const lq = q.toLowerCase(), out = [];
+    for (const [id, a] of agents) {
+      const n = a.agentName; if (!n || a.archived || id === selectedId) continue;
+      const r = n.toLowerCase().startsWith(lq) ? 0 : n.toLowerCase().includes(lq) ? 1 : -1;
+      if (r >= 0) out.push([r, { agent: n, title: a.title || a.prompt || '' }]);
+    }
+    return out.sort((x, y) => x[0] - y[0] || x[1].agent.localeCompare(y[1].agent)).slice(0, 5).map(x => x[1]);
   }
   function onCatalog(msg) {
     catalog.set(msg.cwd, msg.items || []);
@@ -210,6 +219,7 @@
     const row = (f, k) => {
       if (at.kind === 'resume') return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>${mark(f.title)}</b><span>${fmtTimeAgo(f.mtime)} · ${size(f.size)}${at.q.split(/\s+/).some(w => w && f.id.includes(w.toLowerCase())) ? ' · ' + mark(f.id) : ''}</span></div>`;
       if (at.kind === '/') return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>/${mark(f.name)}</b><span class="d">${esc(f.desc || '')}</span></div>`;
+      if (f.agent) return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>@${mark(f.agent)}</b><span>${esc(String(f.title).slice(0, 80))}</span></div>`;
       const i = f.lastIndexOf('/'); return `<div class="at-i${k === at.sel ? ' sel' : ''}" data-k="${k}"><b>${mark(f.slice(i + 1))}</b><span>${i > 0 ? esc(f.slice(0, i)) : ''}</span></div>`;
     };
     l.innerHTML = at && at.files.length ? at.files.map(row).join('')
@@ -223,7 +233,7 @@
   function pickAt(k) {
     const t = box(), f = at && at.files[k]; if (!f) return closeAt();
     if (at.kind === 'resume') { sendText(selectedId, '/resume ' + f.id); t.value = ''; grow(t); return closeAt(); } // in turn with the agent's other sends, leftover box text erased first
-    const end = t.selectionStart, ins = at.kind === '/' ? f.insert : '@' + f + ' ';
+    const end = t.selectionStart, ins = at.kind === '/' ? f.insert : '@' + (f.agent || f) + ' ';
     t.value = t.value.slice(0, at.start) + ins + t.value.slice(end); t.selectionStart = t.selectionEnd = at.start + ins.length;
     closeAt(); grow(t); t.focus(); resumeCheck(t);
   }
@@ -407,7 +417,7 @@
       e.preventDefault(); document.getElementById('conversation').scrollBy({ top: e.key === 'ArrowUp' ? -80 : 80 });
     }
     // Page Up / Page Down page the chat from the reply box; Ctrl+End jumps to the latest.
-    if (chat() && (e.key === 'PageUp' || e.key === 'PageDown' || (e.key === 'End' && e.ctrlKey))) { const c = document.getElementById('conversation'); e.preventDefault(); if (e.key === 'End') c.scrollTop = c.scrollHeight; else { if (e.key === 'PageUp') c._up = true; c.scrollBy({ top: (e.key === 'PageUp' ? -1 : 1) * c.clientHeight * 0.85 }); } }
+    if (chat() && (e.key === 'PageUp' || e.key === 'PageDown' || (e.key === 'End' && e.ctrlKey))) { const c = document.getElementById('conversation'); e.preventDefault(); c._hand = Date.now(); if (e.key === 'End') c.scrollTop = c.scrollHeight; else { if (e.key === 'PageUp') c._up = true; c.scrollBy({ top: (e.key === 'PageUp' ? -1 : 1) * c.clientHeight * 0.85 }); } }
   }
   // Pasted files: a screenshot goes through main like Alt+V in the terminal; an image file copied in Explorer is attached
   // by path; any other file drops its path into the box. Plain text pastes as usual.
@@ -442,8 +452,8 @@
   });
   document.getElementById('term-order-input').addEventListener('paste', onPaste);
   // Inserting a character scrolled the chat itself up ~45 px (the browser revealing the caret walks scroll containers),
-  // then the bring-to-latest below smooth-scrolled it back: every key bounced the thread. Its scroll is put back
-  // between the insert and the paint.
+  // so typing moved the thread you were reading. Its scroll is put back between the insert and the paint; only sending
+  // brings the chat to its latest.
   { let st = null; const c = () => document.getElementById('conversation');
     document.getElementById('term-order-input').addEventListener('beforeinput', () => { const el = c(); st = el ? el.scrollTop : null; });
     document.getElementById('term-order-input').addEventListener('input', () => { const el = c(); if (el && st != null && el.scrollTop !== st) el.scrollTop = st; st = null; }); }
@@ -539,9 +549,11 @@
     const toks = ((atts.get(typeof agents === 'undefined' ? null : selectedId) || {}).links || []).map(l => l.tok).filter(k => v.includes(k));
     // Link names are drawn by this layer in link colour, so the box's own text goes see-through while there are any.
     t.classList.toggle('hl-txt', toks.length > 0); hl.classList.toggle('txt', toks.length > 0);
-    if (!/\[(Image|Pasted text|File) #\d+/.test(v) && !hasCmd && !toks.length) { if (hl.innerHTML) hl.innerHTML = ''; hl.hidden = true; return; }
+    // @Name of one of your agents: the same chip as in the sent message (chat-ui mentionChips), drawn behind the typed text
+    const e = esc(v), ment = v.includes('@') ? chatUi.mentionChips(e, (id, ag, hue, typed) => `<mark class="ment" style="--h:${hue}">${typed}</mark>`) : e;
+    if (!/\[(Image|Pasted text|File) #\d+/.test(v) && !hasCmd && !toks.length && ment === e) { if (hl.innerHTML) hl.innerHTML = ''; hl.hidden = true; return; }
     hl.hidden = false;
-    let h = esc(v).replace(/\[(?:Image #\d+|Pasted text #\d+[^\]]*|File #\d+[^\]]*)\]/g, m => `<mark>${m}</mark>`)
+    let h = ment.replace(/\[(?:Image #\d+|Pasted text #\d+[^\]]*|File #\d+[^\]]*)\]/g, m => `<mark>${m}</mark>`)
       .replace(cmd, (m, sp, c) => names.has(c.toLowerCase()) ? `${sp}<mark class="cmd">${c}</mark>` : m);
     for (const k of toks.sort((x, y) => y.length - x.length)) h = h.split(esc(k)).join(`<mark class="lnk">${esc(k)}</mark>`);
     hl.innerHTML = h + '\n';

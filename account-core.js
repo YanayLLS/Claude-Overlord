@@ -84,4 +84,13 @@ function loginMove(a) {
   return a.isWaiting && !bg ? { nudge: null } : null;
 }
 
-module.exports = { loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };
+// The saved login the CLI is really signed in as, when that isn't activeLabel (a /login, a CLI re-login
+// after a revoked refresh). Else null. Without this, the "active" bar read one login and the other bar,
+// read with that same login's saved token, showed it a second time.
+function realActive(data, email) {
+  const lc = (s) => (s || '').toLowerCase();
+  const hit = email && data.accounts.find(a => lc(a.email || a.label) === lc(email));
+  return hit && hit.label !== data.activeLabel ? hit.label : null;
+}
+
+module.exports = { realActive, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };

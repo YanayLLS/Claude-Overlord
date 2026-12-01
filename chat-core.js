@@ -178,8 +178,12 @@ function liveReply(lines) {
   let s = -1;
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 60); i--) if (/^\s*[·✢✳✶✻✽*]\s+\p{Lu}[^…]{0,40}…\s*\(/u.test(lines[i])) { s = i; break; }
   if (s < 0) return '';
-  let b = -1;
+  let b = -1, queued = false, end = s;
   for (let i = s - 1; i >= Math.max(0, s - 400); i--) {
+    // Messages typed while it works wait between the reply and the spinner ("> text" rows, then "⎿ Queued · …"):
+    // skipped up to the blank row above them, so they don't read as the latest prompt (the reply above is this turn's).
+    if (/^\s*⎿\s+Queued\b/.test(lines[i])) { queued = true; continue; }
+    if (queued) { if (lines[i].trim()) continue; queued = false; end = i; }
     if (/^\s*[●⏺]\s/.test(lines[i])) { b = i; break; }
     // A running call's ● blinks: on its blank frames "  Bash(…)" / "  ⎿ Running…" is still a call, newer than any text.
     if (/^\s{0,2}([A-Z][\w-]*\(|⎿\s)/.test(lines[i])) return '';
@@ -192,7 +196,7 @@ function liveReply(lines) {
   if (/^[A-Z][\w-]*(\(|$)/.test(first)) return ''; // "● Bash(…)", "● Read(…)": a call, its row is in the chat already
   // "● Calling overlord-browser… (ctrl+o to expand)", "● Read 3 files (ctrl+o to expand)": calls the CLI folded into one line
   if (/\(ctrl\+o to expand\)\s*$/.test(first)) return '';
-  const body = [first, ...lines.slice(b + 1, s).map(l => l.replace(/^ {2}/, ''))];
+  const body = [first, ...lines.slice(b + 1, end).map(l => l.replace(/^ {2}/, ''))];
   while (body.length && !body[body.length - 1].trim()) body.pop();
   return body.join('\n').trim();
 }
@@ -463,7 +467,7 @@ function screenChoice(rows) {
   const options = f < 0 ? [] : body.slice(a, b + 1).map(r => r.replace(/^\s*[❯>]?\s*/, '').trim());
   const text = body.filter((r, i) => r.trim() && (f < 0 || i < a || i > b)).map(r => r.trim().replace(/^[·•]\s*/, ''));
   if (!text.length && !options.length) return null;
-  if (options.some(o => /trust this folder/i.test(o))) return { title: 'Trust this folder?', lines: text.filter(t => /^([a-z]:[\\/]|~|\/)/i.test(t)), options, focus: f - a };
+  if (options.some(o => /trust this folder|^yes, add it$/i.test(o))) return { title: options.some(o => /add it$/i.test(o)) ? 'Add this directory?' : 'Trust this folder?', lines: text.filter(t => /^([a-z]:[\\/]|~|\/)/i.test(t)), options, focus: f - a };
   return { title: text[0].replace(/:$/, ''), lines: text.slice(1).filter(t => !/^security guide$/i.test(t)), options, focus: f < 0 ? -1 : f - a };
 }
 // /context's output (a glyph grid beside the totals) as data for a usage bar: the model, "43.3k/1m tokens", the %,
@@ -492,4 +496,43 @@ function permLabel(l) {
   if (/^yes,?\s+(and\s+)?(allow|don'?t ask)/i.test(l)) return /don'?t ask/i.test(l) ? "Don't ask again" : /edits/i.test(l) ? 'Allow all edits' : 'Always allow';
   return l;
 }
-if (typeof module !== 'undefined' && module.exports) module.exports = { isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits };
+// The lines a compaction printed right after its divider: files re-read and skills restored ("⎿ …", kind sub) fold
+// under the divider; the rest ("Task "x" still running in background", "Compacted while idle…") stay ● lines, as in the CLI.
+// Background tasks that are over: a task-notification came, or TaskStop / KillShell stopped one (no notification
+// follows a stop: its result "Successfully stopped task: <id> (…)" is the only record).
+function bgEnded(evs, doneBy) {
+  const ended = new Set();
+  for (const e of evs) {
+    if (e.type === 'bgdone' && e.status) ended.add(e.taskId); // a Monitor event has no <status>: the watch goes on
+    else if (e.type === 'tool' && (e.name === 'TaskStop' || e.name === 'KillShell')) { const m = /Successfully (?:stopped|killed)[^:]*: (\w+)/.exec((doneBy.get(e.toolId) || {}).text || ''); if (m) ended.add(m[1]); }
+  }
+  return ended;
+}
+function compactRun(evs, i) {
+  const fold = [], keep = [];
+  for (let j = i + 1; j < evs.length && (evs[j].type === 'note' || evs[j].type === 'mode'); j++) if (evs[j].type === 'note') (evs[j].kind === 'sub' ? fold : keep).push(j);
+  return { fold, keep };
+}
+// Tokens written so far this turn (since the last prompt or background-task wake-up), off the transcript: the CLI's
+// "↓ 3.8k tokens". A reply's usage repeats on each of its records, so each reply counts once.
+function turnOutTokens(evs) {
+  const seen = new Set(); let o = 0;
+  for (let k = evs.length - 1; k >= 0; k--) {
+    const e = evs[k]; if (e.type === 'prompt' || e.type === 'bgdone') break;
+    if (e.u && !(e.u.id && seen.has(e.u.id))) { if (e.u.id) seen.add(e.u.id); o += e.u.o || 0; }
+  }
+  return o;
+}
+// A slash command the CLI runs the moment it's sent, even while the agent works: it never waits in the queue (/btw
+// answers in its own panel, /model switches and prints "Set model to …" under the prompt). Its transcript line comes
+// only at the turn's end, so a bubble waiting for it sat "Queued" all turn.
+function runsAtOnce(text) { return /^\/(btw|model|effort|fast|config|status|cost|context|usage|help|theme|vim)(\s|$)/.test(String(text || '').trim()); }
+// A row under a menu option ("    list"): with a preview beside the menu the CLI draws labels only, so it is the label
+// wrapping; otherwise it is the description, except a wrapped "(Recommended)".
+function optLine(o, d, preview) {
+  if (preview || (/^\(.*\)$/.test(d) && !o.desc)) o.label += ' ' + d;
+  else o.desc = (o.desc ? o.desc + ' ' : '') + d;
+  return o;
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { optLine, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits };

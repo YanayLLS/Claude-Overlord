@@ -52,21 +52,22 @@ Over MCP, a failed call returns `isError: true` with the message as its text.
 |---|---|
 | What can this Overlord do | `overlord_capabilities`, `overlord_info` |
 | See agents | `agents_list` (`includeArchived?`), `agent_get` (`agentId`) |
-| Start an agent | `agent_create` (`cwd`: an absolute path to an existing folder, `prompt?`). Returns `{ agentId }`. It opens in the background: the user's view stays where it is. |
+| Start an agent | `agent_create` (`cwd`: an absolute path to an existing folder, `prompt?`, `title?`: the chat name, shown from the start and never replaced by automatic naming; the user can still rename it, `folder?`: the sidebar folder it goes in, by name, made when missing). Returns `{ agentId }`. It opens in the background: the user's view stays where it is. |
 | Fire and forget a prompt | `agent_send` (`agentId`, `text`). It's queued until the agent is at its prompt. |
 | Prompt and wait for the answer | `agent_ask` (`agentId`, `text`, `timeoutSec?` default 600, max 3600) |
 | Read history | `agent_transcript` (`agentId`, `limit?`), `agent_screen` (`agentId`, `chars?`), which is the terminal as text |
 | Unblock an agent | `permission_answer` (`decision`: `allow` \| `allow_always` \| `deny`, or `option` 1–9), `question_answer` (`options`: one 1-based number per question, or `text`) |
 | Low-level control | `agent_keys` (raw keys: `"\r"` Enter, `"\u001b"` Esc, `"\u001b[B"` down arrow), `agent_interrupt` (Esc: stops the turn and drops queued sends) |
-| Lifecycle | `agent_archive`, `agent_unarchive`, `agent_close`, `agent_wake` (resume a sleeping agent) |
+| Lifecycle | `agent_archive`, `agent_unarchive`, `agent_close`, `agent_wake` (resume a sleeping agent), `agent_focus` (show it to the user in the Overlord window) |
 | Peer chat (people and their Overlords on the LAN) | `chat_list`, `chat_read` (`peer` or `group`, `limit?`), `chat_send` (`peer` or `group`, `text`) |
 | Features | `agent_to_feature` (`agentId`, `name`, `dryRun?`): an idle agent becomes a feature, its uncommitted work and conversation moved into new worktrees; `dryRun` lists what would move |
 | Features | `feature_from_worktree` (`path`, `name`): an existing worktree becomes a feature as-is, with its own port and dev server |
 | Repos | `repo_check` (`repo`): `node.ok` false means a worktree install there will likely fail; `need`, `have`, `source` say why |
 | PR watchlist | `pr_repos_list`, `pr_repos_add` / `pr_repos_remove` (`repos`: `owner/name` each); release repos are `locked` |
-| Auto-merge PRs | `pr_auto_merge` (`urls?`, `on?`): no `urls` arms all of your open PRs |
-| Claude login | `account_list`, `account_switch` (`label`): switch the main login; agents on it move over when idle |
+| Auto-merge PRs | `pr_auto_merge` (`urls?`, `on?`, `always?`): no `urls` arms all of your open PRs; `always: true` keeps arming new ones; `merge: false` keeps them green without merging |
+| Claude login | `account_list`, `account_switch` (`label`): switch the main login; agents on it move over when idle. `agent_account` (`agentId`, `label`): move one agent only |
 | PR actions | `pr_list` (`mine?`), `pr_merge` / `pr_approve` / `pr_fix` (`pr`: url or `owner/repo#N`), `pr_hide` (`pr`, `how`: archive / mute / snooze, `undo?`, `hours?`); a refusal is 409 with the reason |
+| Releases | `release_pause` (`on`, `until?`, `note?`): pause prod releases for the team (approvers only); `release.paused` fires when a pause starts or ends |
 | Events | `events_poll` (`since?`, `types?`, `timeoutSec?` max 60), `webhook_add` / `webhook_list` / `webhook_remove` |
 
 ## 5. Recipes

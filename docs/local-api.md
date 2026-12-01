@@ -70,7 +70,7 @@ curl -s -X POST http://127.0.0.1:7790/v1/agent_ask  -H "Authorization: Bearer $T
 | `overlord_info` | | version, apiVersion, agent and peer counts |
 | `agents_list` | `includeArchived?` | `{ agents: [{ id, name, title, cwd, status, pending, archived, sleeping, crashed, createdAt, sessionId, model }] }` |
 | `agent_get` | `agentId` | The `agents_list` fields plus `lastPrompt`, `lastReply`, `spinner`, open `tools`, the open `question` input and `stats` |
-| `agent_create` | `cwd`, `prompt?` | `{ agentId }` |
+| `agent_create` | `cwd`, `prompt?`, `title?` (chat name, kept over automatic naming; the user can still rename), `folder?` (sidebar folder by name, made when missing) | `{ agentId }` |
 | `agent_send` | `agentId`, `text` | `{ queued: true }`. The message waits until the agent is at its prompt. If it can't be delivered, an `agent.send_failed` event follows. |
 | `agent_ask` | `agentId`, `text`, `timeoutSec?` (default 600, max 3600) | `{ reply, done, status }`. If the agent stops for you, `done` is false and `pending` says why (`permission` or `question`). `timedOut` or `error` appear when those happen. |
 | `agent_transcript` | `agentId`, `limit?` (default 100) | `{ events, total }`: the chat view's events (`prompt`, `text`, `tool`, `turn`, …) |
@@ -81,6 +81,7 @@ curl -s -X POST http://127.0.0.1:7790/v1/agent_ask  -H "Authorization: Bearer $T
 | `agent_interrupt` | `agentId` | Esc: stops the turn and drops queued sends |
 | `agent_archive`, `agent_unarchive`, `agent_close` | `agentId` | `{ ok: true }` |
 | `agent_wake` | `agentId` | `{ woke }`: resumes an agent CPU saving put to sleep (`woke` false if it wasn't asleep). You rarely need it: `agent_send` and `agent_ask` wake it themselves. |
+| `agent_focus` | `agentId` | `{ ok }`: brings the Overlord window to the front with that agent open, as clicking it in the roster. For apps that link to the agent working on something. |
 | `chat_list` | | `{ peersEnabled, me, online, conversations }` |
 | `chat_read` | `peer` or `group`, `limit?` | `{ messages }` |
 | `chat_send` | `peer` or `group`, `text` | `{ conversation, message, offline }`. 409 if no recipient is online. |
@@ -92,14 +93,16 @@ curl -s -X POST http://127.0.0.1:7790/v1/agent_ask  -H "Authorization: Bearer $T
 | `pr_repos_list` | | `{ enabled, repos, locked }`: the PR watchlist. `locked` are release repos the team watches; they can't be removed |
 | `pr_repos_add` | `repos` (`owner/name` each) | the watchlist; also turns PR notifications on. Already-watched repos are skipped (case-insensitive) |
 | `pr_repos_remove` | `repos` | the watchlist. 409 for a locked repo, 404 for one not watched |
-| `pr_auto_merge` | `urls?` (PR urls), `on?` (default `true`) | `{ urls }` changed. Arms Fix & merge, as the PR row's Auto-merge; no `urls` = every open PR of yours that can be armed (the panel's "Auto-merge all"). `on: false` cancels |
+| `pr_auto_merge` | `urls?` (PR urls), `on?` (default `true`) | `{ urls }` changed. Arms Fix & merge, as the PR row's Auto-merge; no `urls` = every open PR of yours that can be armed (the panel's "Auto-merge all"). `on: false` cancels. `always?`: the panel's "Always" tick (`true` keeps every PR of yours armed, new ones too; `false` unticks it and arms nothing). `merge?`: the panel's Merge switch (`false` = keep green: armed PRs get red checks and conflicts fixed but are never updated or merged, and `pr_list` shows `autoPhase: "green"` once they pass; `true` = merge once green, the default; on its own it arms nothing) |
 | `account_list` | | `{ main, accounts }`: the saved Claude logins (`label`, `email`) and which one is the main login |
+| `agent_account` | `agentId`, `label` | `{ account }`: runs only that agent on a saved login (null = the main login), as its "Run as" menu; it restarts on it at once, resuming its chat. Unknown agent or label: 404 |
 | `account_switch` | `label` | `{ main }`: switches the main login to a saved one; each agent on it restarts on the new login when idle, resuming its chat. Unknown label: 404 |
 | `pr_list` | `mine?` | `{ prs }`: each open PR in the watched repos (drafts and others' approved ones too) with `url`, `repo`, `number`, `title`, `author`, `mine`, `draft`, `checks`, `failed`, `mergeable`, `mergeState`, `reviewDecision`, `reviewRequested`, `behindBy`, `autoMerge`, `autoPhase`, `hidden` (`archived` / `muted` / `snoozed` / `null`), `heldBy` (the agent holding it) |
 | `pr_merge` | `pr` (url or `owner/repo#N`) | `{ merged }`. The row's Merge; 409 with the reason when the release gate or GitHub refuses, or the PR isn't listed (closed, or its repo isn't watched) |
 | `pr_approve` | `pr` | `{ approved }`. Approves on GitHub as the user; 409 when GitHub refuses |
 | `pr_fix` | `pr` | `{ agentId, agent }`: the row's Fix, an agent that pushes fixes until checks are green. If one already holds the PR, that one |
 | `pr_hide` | `pr`, `how` (`archive` / `mute` / `snooze`), `undo?`, `hours?` (snooze, default 24) | `{ url, hidden }`. In Overlord only; GitHub is untouched |
+| `release_pause` | `on`, `until?` (ISO, default 18:00 the next day), `note?` | `{ pause }` (`{ by, at, until, note }`, or `null` when resumed). Pauses prod releases for the whole team: no release opens by itself, none merges (signing doesn't start one). Approvers only (pause and resume). Refused with 409 when a teammate's pause is live (resume it first) or you are not an approver; 400 for an end time in the past. A rollback and a standalone repo's own PR still merge while paused |
 | `webhook_list` | | `{ webhooks }` (without secrets) |
 | `webhook_remove` | `id` | `{ ok: true }` |
 
@@ -128,6 +131,7 @@ What each field means:
 | `agent.send_failed` | agentId, text |
 | `agent.moved` | agentId, cwd, feature: the agent now works in another folder (converted to a feature with `agent_to_feature` or from the UI) |
 | `feature.repo_added` | agentId, feature, repo, path, branch: an agent in a feature edited a repo the feature did not have yet; that repo got the feature's worktree (`path`, on `branch`) and joined the feature |
+| `release.paused` | pause (`{ by, at, until, note }`, or null when resumed): prod releases were paused or resumed, here or by a teammate |
 | `chat.message` | conversation (`{type:'peer'\|'group', id}`), group, message: sent or received peer chat |
 
 Every event also carries `seq` (it increases by one per event and restarts at 1 when Overlord restarts) and `at` (ISO time).

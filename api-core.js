@@ -56,6 +56,7 @@ const EVENTS = [
   ['sendFailed', 'agent.send_failed', 'A message for an agent could not be delivered. Fields: agentId, text.', (m) => ({ agentId: m.id, text: m.text })],
   ['agentCwd', 'agent.moved', 'An agent moved to another folder (converted to a feature: it now works in the feature\'s worktree). Fields: agentId, cwd, feature.', (m) => ({ agentId: m.id, cwd: m.cwd, feature: m.feature || null })],
   ['featureRepoAdded', 'feature.repo_added', 'An agent in a feature edited a repo the feature did not have yet, so that repo got the feature\'s worktree and joined it. Fields: agentId, feature, repo, path, branch.', (m) => ({ agentId: m.id, feature: m.feature, repo: m.repo, path: m.path, branch: m.branch })],
+  ['releasePause', 'release.paused', 'Prod releases were paused (pause set) or resumed (pause null), by you or a teammate. Fields: pause ({ by, at, until, note } or null).', (m) => ({ pause: m.pause || null })],
   ['chatMsg', 'chat.message', 'A peer-chat message was sent or received. Fields: conversation ({type: peer | group, id}), group, message.', (m) => ({ conversation: m.key, group: m.groupName, message: m.msg })],
 ];
 const EVENT_BY_SOURCE = new Map(EVENTS.map(([src, type, , map]) => [src, { type, map }]));
@@ -80,7 +81,7 @@ const TOOLS = [
   ['overlord_info','Overlord version, API version, and counts of agents and connected peers.', obj({})],
   ['agents_list', 'Every agent: id, name, title, folder, status (active | waiting), what it is pending on (permission | question | null), archived.', obj({ includeArchived: { type: 'boolean', description: 'Also list archived agents. Default false.' } })],
   ['agent_get', 'One agent in full: the agents_list fields plus its last prompt, last reply, open tools and an open question\'s input.', obj(AGENT, ['agentId'])],
-  ['agent_create', 'Start a new agent in a folder, optionally with a first prompt. Returns its id.', obj({ cwd: S('Absolute folder path the agent works in.'), prompt: S('First prompt, submitted once the agent is ready.') }, ['cwd'])],
+  ['agent_create', 'Start a new agent in a folder, optionally with a first prompt. Returns its id.', obj({ cwd: S('Absolute folder path the agent works in.'), prompt: S('First prompt, submitted once the agent is ready.'), title: S('Chat name, shown from the start and kept: automatic naming never replaces it, the user can still rename it.'), folder: S('Sidebar folder (by name) the agent goes in, inside its project. Made when missing.') }, ['cwd'])],
   ['agent_send', 'Send an agent a message (a prompt), as typing it in its chat. Queued until the agent is at its prompt; returns at once. Failure arrives as an agent.send_failed event.', obj({ ...AGENT, text: S('The message.') }, ['agentId', 'text'])],
   ['agent_ask', 'Ask an agent something and wait for its answer: sends the message, waits for the turn to end, returns the reply. Returns early with pending set when the agent stops to ask for a permission or answer.', obj({ ...AGENT, text: S('The question or task.'), timeoutSec: N('Give up after this long. Default 600, max 3600.') }, ['agentId', 'text'])],
   ['agent_transcript', 'An agent\'s conversation as structured events (prompt, text, tool, turn, ...), oldest first.', obj({ ...AGENT, limit: N('Last N events. Default 100, max 2000.') }, ['agentId'])],
@@ -91,6 +92,7 @@ const TOOLS = [
   ['agent_interrupt', 'Esc: stop what the agent is doing and drop messages still queued for it.', obj(AGENT, ['agentId'])],
   ['agent_archive', 'Archive an agent: its process stops, its chat is kept.', obj(AGENT, ['agentId'])],
   ['agent_unarchive', 'Bring an archived agent back.', obj(AGENT, ['agentId'])],
+  ['agent_focus', 'Show an agent to the user: brings the Overlord window to the front with that agent chat open, as clicking it in the roster.', obj(AGENT, ['agentId'])],
   ['agent_wake', 'Resume an agent that CPU saving put to sleep (its CLI closed while idle), without sending it anything. agent_send and agent_ask wake it on their own.', obj(AGENT, ['agentId'])],
   ['agent_close', 'Close an agent for good (its transcript file stays on disk).', obj(AGENT, ['agentId'])],
   ['chat_list', 'Peer chat (people on other Overlords): the conversations, each with its last message, and which peers are online.', obj({})],
@@ -104,13 +106,15 @@ const TOOLS = [
   ['pr_repos_list', 'The PR watchlist: GitHub repos whose open PRs the PRs panel shows. enabled: PR notifications on. locked: release repos the whole team watches; they can\'t be removed.', obj({})],
   ['pr_repos_add', 'Watch more repos for PRs (owner/name), as ticking them in the PR settings. Turns PR notifications on. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
   ['pr_repos_remove', 'Stop watching repos for PRs. A release repo (locked) is refused. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
-  ['pr_auto_merge', 'Fix & merge PRs, as the PRs panel\'s Auto-merge: Overlord keeps each one green and merges it. No urls: every open PR of yours that can be armed ("Auto-merge all"). on false cancels. Returns the urls changed.', obj({ urls: { type: 'array', items: { type: 'string' }, description: 'PR urls (https://github.com/owner/name/pull/N). Default: all of yours.' }, on: { type: 'boolean', description: 'Default true.' } })],
+  ['pr_auto_merge', 'Fix & merge PRs, as the PRs panel\'s Auto-merge: Overlord keeps each one green and merges it. No urls: every open PR of yours that can be armed ("Auto-merge all"). on false cancels. Returns the urls changed.', obj({ urls: { type: 'array', items: { type: 'string' }, description: 'PR urls (https://github.com/owner/name/pull/N). Default: all of yours.' }, on: { type: 'boolean', description: 'Default true.' }, always: { type: 'boolean', description: 'The panel\'s "Always" tick: true keeps every PR of yours armed, new ones too; false unticks it.' }, merge: { type: 'boolean', description: 'The panel\'s Merge switch: false keeps armed PRs green (fixes red checks and conflicts) but never updates or merges them; true merges once green (default).' } })],
   ['account_list', 'The Claude logins saved in Overlord (label, email) and which one is the main login every unpinned agent runs on.', obj({})],
   ['account_switch', 'Switch the main Claude login to a saved one, as the account menu does. Each agent on the main login restarts on it at its next idle moment, resuming its chat.', obj({ label: S('Saved login label (account_list).') }, ['label'])],
+  ['agent_account', 'Run one agent on a saved Claude login, as its "Run as" menu does; the main login and other agents stay. The main login label unpins it. It restarts on it at once, resuming its chat.', obj({ ...AGENT, label: S('Saved login label (account_list).') }, ['agentId', 'label'])],
   ['pr_list', 'Open PRs in the watched repos, as the PRs panel lists them (drafts and others\' approved PRs too): checks, mergeable state, review decision, auto-merge phase, hidden state and the agent holding it.', obj({ mine: { type: 'boolean', description: 'Only your PRs.' } })],
   ['pr_merge', 'Merge a PR now, as the row\'s Merge button. The release gate (prod PRs need two signatures) still applies.', obj({ pr: S('PR url or owner/repo#number.') }, ['pr'])],
   ['pr_approve', 'Approve a PR as you on GitHub, as the row\'s Approve button.', obj({ pr: S('PR url or owner/repo#number.') }, ['pr'])],
   ['pr_fix', 'Send an agent to fix a PR\'s failing checks or conflicts, as the row\'s Fix button. If an agent already holds it, that one is returned.', obj({ pr: S('PR url or owner/repo#number.') }, ['pr'])],
+  ['release_pause', 'Pause prod releases for the whole team (no release opens by itself, none merges) until a time, or resume them. Release approvers only.', obj({ on: { type: 'boolean', description: 'true pauses, false resumes.' }, until: S('When the pause ends (ISO time). Default 18:00 the next day.'), note: S('Why, shown to the team.') }, ['on'])],
   ['pr_hide', 'Archive, mute or snooze a PR in Overlord (GitHub is untouched); undo shows it again.', obj({ pr: S('PR url or owner/repo#number.'), how: S('archive | mute | snooze', { enum: ['archive', 'mute', 'snooze'] }), undo: { type: 'boolean', description: 'Show it again.' }, hours: N('Snooze length. Default 24.') }, ['pr', 'how'])],
   ['webhook_list', 'Registered webhooks (no secrets), with delivery failure counts.', obj({})],
   ['webhook_remove', 'Remove a webhook.', obj({ id: S('Webhook id.') }, ['id'])],
@@ -138,7 +142,7 @@ function checkArgs(tool, args) {
 }
 const clamp = (v, def, max) => Math.max(1, Math.min(max, Number.isFinite(v) ? Math.floor(v) : def));
 
-// host: { info, features, getAgentRaw(id), listAgents(includeArchived), getAgent(id), createAgent(cwd, prompt), send(id, text, intoDialog),
+// host: { info, features, getAgentRaw(id), listAgents(includeArchived), getAgent(id), createAgent(cwd, prompt, title), send(id, text, intoDialog),
 //   keys(id, data), interrupt(id), archive(id), unarchive(id), close(id), transcript(id), screen(id),
 //   chatList(), chatRead(to), chatSend(to, text), loadWebhooks(), saveWebhooks(list), fetch, log }
 function createApi(host) {
@@ -245,7 +249,7 @@ function createApi(host) {
     overlord_info: () => ({ ...host.info(), apiVersion: API_VERSION }),
     agents_list: (x) => ({ agents: host.listAgents(!!x.includeArchived) }),
     agent_get: (x) => needAgent(x.agentId),
-    agent_create: (x) => ({ agentId: host.createAgent(x.cwd, x.prompt || '') }),
+    agent_create: (x) => ({ agentId: host.createAgent(x.cwd, x.prompt || '', String(x.title || '').trim().slice(0, 200), String(x.folder || '').trim().slice(0, 80)) }),
     agent_send: (x) => { const a = needAgent(x.agentId); if (a.archived) throw conflict(`agent ${x.agentId} is archived`); host.send(x.agentId, x.text, false); return { queued: true }; },
     agent_ask: (x) => ask(x.agentId, x.text, x.timeoutSec),
     agent_transcript: (x) => { needAgent(x.agentId); const ev = host.transcript(x.agentId) || []; return { events: ev.slice(-clamp(x.limit, 100, 2000)), total: ev.length }; },
@@ -270,6 +274,7 @@ function createApi(host) {
     agent_interrupt: (x) => { needAgent(x.agentId); host.interrupt(x.agentId); return { sent: true }; },
     agent_archive: (x) => { needAgent(x.agentId); host.archive(x.agentId); return { ok: true }; },
     agent_unarchive: (x) => { needAgent(x.agentId); host.unarchive(x.agentId); return { ok: true }; },
+    agent_focus: (x) => { needAgent(x.agentId); host.focus(x.agentId); return { ok: true }; },
     agent_wake: (x) => { const a = needAgent(x.agentId); if (a.archived) throw conflict(`agent ${x.agentId} is archived`); const was = !!a.sleeping; host.wake(x.agentId); return { woke: was }; },
     agent_close: (x) => { needAgent(x.agentId); host.close(x.agentId); return { ok: true }; },
     chat_list: () => host.chatList(),
@@ -310,15 +315,22 @@ function createApi(host) {
     },
     pr_auto_merge: (x) => {
       if (x.urls !== undefined && (!Array.isArray(x.urls) || x.urls.some(u => !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(u)))) throw bad('urls must be GitHub PR urls');
-      return host.prAutoMerge({ urls: x.urls, on: x.on !== false });
+      if (x.always !== undefined && typeof x.always !== 'boolean') throw bad('always must be a boolean');
+      if (x.merge !== undefined && typeof x.merge !== 'boolean') throw bad('merge must be a boolean');
+      const a = { urls: x.urls, on: x.on !== false };
+      if (x.always !== undefined) a.always = x.always;
+      if (x.merge !== undefined) a.merge = x.merge;
+      return host.prAutoMerge(a);
     },
     account_list: () => host.accountList(),
     account_switch: (x) => host.accountSwitch(x.label),
+    agent_account: (x) => { needAgent(x.agentId); return host.agentAccount(x.agentId, x.label); },
     pr_list: (x) => host.prList({ mine: x.mine === true }),
     pr_merge: (x) => prDone(host.prMerge(x.pr)),
     pr_approve: (x) => prDone(host.prApprove(x.pr)),
     pr_fix: (x) => prDone(host.prFix(x.pr)),
     pr_hide: (x) => prDone(host.prHide(x)),
+    release_pause: async (x) => ({ pause: await host.releasePause(x.on, x.until, x.note).catch(e => { throw /must end in the future|not a time/.test(e.message) ? bad(e.message) : conflict(e.message); }) }),
     webhook_list: () => ({ webhooks: hooks.map(({ secret, ...h }) => h) }),
     webhook_remove: (x) => { const n = hooks.length; hooks = hooks.filter(h => h.id !== x.id); if (hooks.length === n) throw missing('no such webhook'); queues.delete(x.id); persistHooks(); return { ok: true }; },
   };

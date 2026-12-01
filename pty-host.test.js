@@ -153,3 +153,14 @@ test('a stale host with live ptys is kept, then replaced once it is empty', asyn
     assert.strictEqual(await c.upgradeIfEmpty(), false, 'nothing left to do');
   } finally { process.exit = origExit; old.stop(); fresh.stop(); }
 });
+
+test('a host that dies before answering fails the call instead of hanging startup', async () => {
+  const net = require('net');
+  const pipePath = pipePathFor(path.join(os.tmpdir(), 'ov-pty-dead-' + process.pid));
+  const dead = net.createServer(s => s.once('data', () => s.destroy())); // reads hello, then dies
+  await new Promise(r => dead.listen(pipePath, r));
+  const c = createPtyClient({ pipePath, launchHost: () => {} });
+  await assert.rejects(c.connect(), /pty host/);
+  assert.strictEqual(c.connected, false);
+  dead.close();
+});

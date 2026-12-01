@@ -15,7 +15,7 @@ function fakeHost(over = {}) {
     getAgentRaw: (id) => (agents.has(id) ? { fullText: 'full ' + id } : null),
     listAgents: () => [...agents.values()],
     getAgent: (id) => agents.get(id) || null,
-    createAgent: (cwd, prompt) => { calls.push(['create', cwd, prompt]); return 7; },
+    createAgent: (cwd, prompt, title, folder) => { calls.push(['create', cwd, prompt, title, ...(folder ? [folder] : [])]); return 7; },
     send: (id, text, intoDialog) => calls.push(['send', id, text, intoDialog]),
     keys: (id, data) => calls.push(['keys', id, data]),
     interrupt: (id) => calls.push(['interrupt', id]),
@@ -55,6 +55,20 @@ test('renderer messages map to public events; terminal bytes do not', () => {
 test('a repo joining a feature mid-task is a public event', () => {
   assert.deepStrictEqual(toEvent({ type: 'featureRepoAdded', id: 4, feature: 'Model update', repo: 'C:/Work/back-office', path: 'C:/wt/back-office/Model-update', branch: 'Model-update' }),
     { type: 'feature.repo_added', agentId: 4, feature: 'Model update', repo: 'C:/Work/back-office', path: 'C:/wt/back-office/Model-update', branch: 'Model-update' });
+});
+
+test('agent_create passes an optional folder name through, trimmed', async () => {
+  const host = fakeHost(); const api = createApi(host);
+  await api.call('agent_create', { cwd: 'C:/Work', title: 'Fix', folder: ' Bug fixes ' });
+  assert.deepStrictEqual(host.calls, [['create', 'C:/Work', '', 'Fix', 'Bug fixes']]);
+});
+
+test('agent_create passes an optional title through, trimmed', async () => {
+  const host = fakeHost(); const api = createApi(host);
+  assert.deepStrictEqual(await api.call('agent_create', { cwd: 'C:/Work', prompt: '/ultra-fix-bug x', title: '  Bug 123abc  ' }), { agentId: 7 });
+  await api.call('agent_create', { cwd: 'C:/Work' });
+  assert.deepStrictEqual(host.calls, [['create', 'C:/Work', '/ultra-fix-bug x', 'Bug 123abc'], ['create', 'C:/Work', '', '']]);
+  await assert.rejects(api.call('agent_create', { cwd: 'C:/Work', title: 5 }), { status: 400 });
 });
 
 test('agent_to_feature converts, or only plans with dryRun, and needs a name to convert', async () => {
@@ -99,6 +113,12 @@ test('pr_auto_merge: all of mine by default, explicit urls, cancel, rejects non-
   await api.call('pr_auto_merge', { urls: [u], on: false });
   assert.deepStrictEqual(calls, [{ urls: undefined, on: true }, { urls: [u], on: false }]);
   await assert.rejects(api.call('pr_auto_merge', { urls: ['https://evil.com/x'] }), { status: 400 });
+  await api.call('pr_auto_merge', { always: true });
+  assert.deepStrictEqual(calls[2], { urls: undefined, on: true, always: true });
+  await assert.rejects(api.call('pr_auto_merge', { always: 'yes' }), { status: 400 });
+  await api.call('pr_auto_merge', { merge: false });
+  assert.deepStrictEqual(calls[3], { urls: undefined, on: true, merge: false });
+  await assert.rejects(api.call('pr_auto_merge', { merge: 'no' }), { status: 400 });
 });
 
 test('pr_list / pr_merge / pr_approve / pr_fix / pr_hide reach the host; a host { error } is 409', async () => {
@@ -117,6 +137,17 @@ test('pr_list / pr_merge / pr_approve / pr_fix / pr_hide reach the host; a host 
   assert.deepStrictEqual(calls, [['list', { mine: false }], ['hide', { pr: 'o/r#4', how: 'mute' }]]);
 });
 
+test('release_pause reaches the host; a refusal is 409', async () => {
+  const calls = [];
+  const api = createApi(fakeHost({ releasePause: async (on, until, note) => { calls.push([on, until, note]); if (note === 'x') throw new Error('only release approvers can pause releases'); return on ? { by: 'me', until } : null; } }));
+  assert.deepStrictEqual(await api.call('release_pause', { on: true, until: '2026-11-25T16:00:00Z', note: 'n' }), { pause: { by: 'me', until: '2026-11-25T16:00:00Z' } });
+  assert.deepStrictEqual(await api.call('release_pause', { on: false }), { pause: null });
+  await assert.rejects(api.call('release_pause', { on: true, note: 'x' }), { status: 409 });
+  const past = createApi(fakeHost({ releasePause: async () => { throw new Error('the pause must end in the future'); } }));
+  await assert.rejects(past.call('release_pause', { on: true, until: '2020-01-01T00:00:00Z' }), { status: 400 });
+  assert.deepStrictEqual(calls[1], [false, undefined, undefined]);
+});
+
 test('account_list / account_switch reach the host', async () => {
   const calls = [];
   const api = createApi(fakeHost({
@@ -126,6 +157,13 @@ test('account_list / account_switch reach the host', async () => {
   assert.deepStrictEqual(await api.call('account_list', {}), { main: 'a', accounts: [{ label: 'a', email: 'a@x' }] });
   assert.deepStrictEqual(await api.call('account_switch', { label: 'b' }), { main: 'b' });
   assert.deepStrictEqual(calls, ['b']);
+});
+
+test('agent_account pins one agent through the host', async () => {
+  const calls = [];
+  const api = createApi(fakeHost({ agentAccount: (id, l) => (calls.push([id, l]), { account: l }) }));
+  assert.deepStrictEqual(await api.call('agent_account', { agentId: 1, label: 'b' }), { account: 'b' });
+  assert.deepStrictEqual(calls, [[1, 'b']]);
 });
 
 test('publish numbers events, keeps them for replay, filters by type', () => {
@@ -266,4 +304,11 @@ test('MCP: tools/list and tools/call share the REST tools; errors come back as i
   const bad = await api.mcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'agent_get', arguments: { agentId: 9 } } });
   assert.strictEqual(bad.result.isError, true);
   assert.strictEqual((await api.mcp({ jsonrpc: '2.0', id: 4, method: 'x' })).error.code, -32601);
+});
+
+test('agent_focus shows that agent in the Overlord window; an unknown agent is a 404', async () => {
+  const h = fakeHost({ focus: (id) => h.calls.push(['focus', id]) }), api = createApi(h);
+  assert.deepStrictEqual(await api.call('agent_focus', { agentId: 1 }), { ok: true });
+  assert.deepStrictEqual(h.calls, [['focus', 1]]);
+  await assert.rejects(api.call('agent_focus', { agentId: 99 }), { status: 404 });
 });
