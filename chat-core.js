@@ -178,8 +178,12 @@ function liveReply(lines) {
   let s = -1;
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 60); i--) if (/^\s*[·✢✳✶✻✽*]\s+\p{Lu}[^…]{0,40}…\s*\(/u.test(lines[i])) { s = i; break; }
   if (s < 0) return '';
-  let b = -1;
+  let b = -1, queued = false, end = s;
   for (let i = s - 1; i >= Math.max(0, s - 400); i--) {
+    // Messages typed while it works wait between the reply and the spinner ("> text" rows, then "⎿ Queued · …"):
+    // skipped up to the blank row above them, so they don't read as the latest prompt (the reply above is this turn's).
+    if (/^\s*⎿\s+Queued\b/.test(lines[i])) { queued = true; continue; }
+    if (queued) { if (lines[i].trim()) continue; queued = false; end = i; }
     if (/^\s*[●⏺]\s/.test(lines[i])) { b = i; break; }
     // A running call's ● blinks: on its blank frames "  Bash(…)" / "  ⎿ Running…" is still a call, newer than any text.
     if (/^\s{0,2}([A-Z][\w-]*\(|⎿\s)/.test(lines[i])) return '';
@@ -192,7 +196,7 @@ function liveReply(lines) {
   if (/^[A-Z][\w-]*(\(|$)/.test(first)) return ''; // "● Bash(…)", "● Read(…)": a call, its row is in the chat already
   // "● Calling overlord-browser… (ctrl+o to expand)", "● Read 3 files (ctrl+o to expand)": calls the CLI folded into one line
   if (/\(ctrl\+o to expand\)\s*$/.test(first)) return '';
-  const body = [first, ...lines.slice(b + 1, s).map(l => l.replace(/^ {2}/, ''))];
+  const body = [first, ...lines.slice(b + 1, end).map(l => l.replace(/^ {2}/, ''))];
   while (body.length && !body[body.length - 1].trim()) body.pop();
   return body.join('\n').trim();
 }

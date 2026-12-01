@@ -111,6 +111,14 @@ test('liveReply: the reply being written, read off the CLI screen above its spin
   assert.strictEqual(liveReply(['● old answer', '', '✻ Brewed for 2s · done 2:52 PM', '', '✶ Thinking… (7s · esc to interrupt)']), '');
   // a running call's ● blinks off: its rows are still a call, not part of the text above (it flickered in and out)
   assert.strictEqual(liveReply(['● Checking it on a real card.', '', '  Bash(cd /c/Work)', '  ⎿  Running… (48s)', '', '✻ Sketching… (1m · esc to interrupt)']), '');
+  // a message you typed while it works waits under the reply ("> text" / "⎿ Queued · …"): it is not the latest prompt,
+  // the reply above it is still this turn's (the chat hid it until the turn ended)
+  const queued = ['> you working/', '', '● Yes. Writing the full file now.', '', '> you working?', '  ⎿  Queued · ctrl+x ctrl+s to send now', '', '✶ Ruminating… (17s · ↓ 1.1k tokens)', '  ⎿  Tip: Run /install-slack-app to use Claude in Slack'];
+  assert.strictEqual(liveReply(queued), 'Yes. Writing the full file now.');
+  // several queued, one wrapped over two rows
+  assert.strictEqual(liveReply(['❯ go', '', '● On it.', '', '❯ first', '❯ a long one that the', '  terminal wrapped', '  ⎿  Queued · ctrl+x ctrl+s to send now', '', '✶ Ruminating… (3s)']), 'On it.');
+  // queued before any reply this turn: still nothing to preview
+  assert.strictEqual(liveReply(['● old answer', '', '> next question', '', '> also this', '  ⎿  Queued · ctrl+x ctrl+s to send now', '', '✶ Pondering… (2s)']), '');
 });
 
 test('screenDialog: a CLI dialog (rewind, /config, /model…) is up when its "Esc to …" footer is at the bottom', () => {
