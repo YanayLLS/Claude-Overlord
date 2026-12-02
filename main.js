@@ -2640,12 +2640,12 @@ function registerKnownJsonl(projectDir, filePath) {
 }
 
 // A transcript holding a prompt or a reply (its first 256 KB), not only hooks and bookkeeping.
-function hasTurnRecord(file) {
+function transcriptKindOf(file) {
   try {
     const fd = fs.openSync(file, 'r');
-    try { const buf = Buffer.alloc(Math.min(256 * 1024, fs.fstatSync(fd).size)); fs.readSync(fd, buf, 0, buf.length, 0); return /^\{[^\n]*"type":"(user|assistant)"/m.test(buf.toString('utf-8')); }
+    try { const buf = Buffer.alloc(Math.min(256 * 1024, fs.fstatSync(fd).size)); fs.readSync(fd, buf, 0, buf.length, 0); return require('./chat-core').transcriptKind(buf.toString('utf-8')); }
     finally { fs.closeSync(fd); }
-  } catch { return false; }
+  } catch { return 'none'; }
 }
 
 function scanForNewJsonlFiles() {
@@ -2665,6 +2665,10 @@ function scanForNewJsonlFiles() {
       if (known.has(file)) continue;
       known.add(file);
       // New JSONL found — find which agent ran /clear
+      // A headless `claude -p` (the release advisor, a script) writes here too: following it froze the agent's
+      // chat on that one-shot answer while its real session went on. Never an agent's new chat.
+      const kind = transcriptKindOf(file);
+      if (kind === 'headless') continue;
       let targetId = null;
       const candidates = [];
       for (const id of ids) {
@@ -2679,7 +2683,7 @@ function scanForNewJsonlFiles() {
         // bridge file (hooks, "remote-control is active") while the conversation goes on in the old one, and
         // following it blanked the card and froze the Chat view. Looked at again on the next scan.
         // ponytail: re-reads a bridge file's head every scan; it stays a few KB.
-        if (!pendingClearAgents.has(targetId) && !hasTurnRecord(file)) { known.delete(file); continue; }
+        if (!pendingClearAgents.has(targetId) && kind === 'none') { known.delete(file); continue; }
       } else if (candidates.length > 1) {
         // Primary: use pendingClearAgents to identify which agent ran /clear
         for (const id of candidates) {

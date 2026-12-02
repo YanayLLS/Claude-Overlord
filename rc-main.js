@@ -36,7 +36,7 @@ const ghDownload = (repo, run, name, dir) => new Promise((resolve) => execFile('
   { timeout: 120e3, windowsHide: true, shell: process.platform === 'win32' }, (err) => resolve(!err)));
 // one question to Claude, the prompt on stdin (no shell quoting), the answer on stdout
 const claudeAsk = (prompt, model) => new Promise((resolve) => {
-  const p = spawn('claude', ['-p', '--model', model], { windowsHide: true, shell: process.platform === 'win32' });
+  const p = spawn('claude', ['-p', '--no-session-persistence', '--model', model], { windowsHide: true, shell: process.platform === 'win32' });
   let out = '', err = '';
   const timer = setTimeout(() => { p.kill(); resolve({ error: 'timed out' }); }, AI_TIMEOUT_MS);
   p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { err += d; });

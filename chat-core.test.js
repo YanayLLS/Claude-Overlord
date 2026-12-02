@@ -443,3 +443,10 @@ test('a Monitor event (no <status>) does not end the watch; its final notice doe
   assert.strictEqual(bgEnded([{ type: 'bgdone', taskId: 'm1', status: '', text: 'Monitor event: "x"' }], new Map()).size, 0);
   assert.deepStrictEqual([...bgEnded([{ type: 'bgdone', taskId: 'm1', status: 'completed' }], new Map())], ['m1']);
 });
+
+test('a headless claude -p transcript is never taken for an agent\'s new chat', () => {
+  const { transcriptKind } = require('./chat-core');
+  assert.strictEqual(transcriptKind('{"type":"queue-operation"}\n{"type":"attachment"}'), 'none');
+  assert.strictEqual(transcriptKind('{"type":"user","entrypoint":"cli","message":{}}'), 'chat');
+  assert.strictEqual(transcriptKind('{"type":"attachment","entrypoint":"sdk-cli"}\n{"type":"user","entrypoint":"sdk-cli","message":{}}'), 'headless');
+});

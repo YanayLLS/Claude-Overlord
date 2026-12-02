@@ -556,4 +556,12 @@ function optLine(o, d, preview) {
   return o;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { optLine, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };
+// A new transcript's head: 'chat' (an interactive turn), 'headless' (a `claude -p` run: never an agent's /clear,
+// though it lands in the same project dir) or 'none' (no prompt or reply yet).
+function transcriptKind(head) {
+  const turns = String(head || '').split('\n').filter(l => /^\{[^\n]*"type":"(user|assistant)"/.test(l));
+  if (!turns.length) return 'none';
+  return turns.some(l => l.includes('"entrypoint":"sdk-')) ? 'headless' : 'chat';
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { transcriptKind, optLine, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };
