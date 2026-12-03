@@ -10,6 +10,7 @@ const net = require('net');
 let autoUpdater = null; // electron-updater: packaged builds only, loaded on app ready (setupAutoUpdater)
 const pty = require('node-pty');
 const wt = require('./worktree');
+const wtPorts = require('./worktree-ports');
 const holders = require('./worktree-holders');
 const { planRedirect, planShellRedirect } = require('./feature-redirect');
 const nodeReq = require('./node-req');
@@ -562,6 +563,17 @@ const externalServers = new Map(); // worktree path -> { port, url }: something 
 function portListening(port) { return new Promise(res => { let done = false; const fin = v => { if (done) return; done = true; try { sock.destroy(); } catch {} res(v); }; const sock = net.connect({ port, host: '127.0.0.1' }); sock.setTimeout(800); sock.once('connect', () => fin(true)); sock.once('error', () => fin(false)); sock.once('timeout', () => fin(false)); }); }
 // The truth check, every 20 s: a worktree port that answers shows as running, one that goes quiet shows as not running;
 // an agent's remembered port that no longer answers is dropped from the roster and the island.
+// The listening process's command line, to tell whose server holds a worktree's port (Windows; elsewhere: unknown).
+function portOwnerCmd(port) {
+  if (process.platform !== 'win32') return Promise.resolve('');
+  return new Promise((resolve) => execFile('netstat', ['-ano', '-p', 'TCP'], { windowsHide: true, timeout: 10000 }, (e, out) => {
+    const line = !e && String(out).split(/\r?\n/).find((l) => l.includes(`:${port} `) && l.includes('LISTENING'));
+    const pid = line && line.trim().split(/\s+/).pop();
+    if (!pid) return resolve('');
+    execFile('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}').CommandLine`], { windowsHide: true, timeout: 15000 }, (e2, cmd) => resolve(e2 ? '' : String(cmd).trim()));
+  }));
+}
+const portOwnedElsewhere = async (w) => wtPorts.ownedElsewhere(await portOwnerCmd(w.port), w.path, [wt.WT_ROOT, ...(settings.worktrees || []).map((x) => x.path)]);
 let probeBusy = false;
 async function probeServers() {
   if (probeBusy || appQuiet()) return; probeBusy = true;
@@ -569,6 +581,7 @@ async function probeServers() {
     for (const w of settings.worktrees || []) {
       if (!w.path || !w.port || devServers.has(w.path)) continue;
       const up = await portListening(w.port), known = externalServers.get(w.path);
+      if (up && !known && (await portOwnedElsewhere(w))) continue; // another worktree's server on this port: not this card's
       if (up && !known) { const cfg = projectConfig(w.repo); const url = fillPort((cfg && cfg.urlTemplate) || 'http://localhost:{port}', w.port); externalServers.set(w.path, { port: w.port, url }); send({ type: 'wtServer', path: w.path, running: true, port: w.port, url }); }
       else if (!up && known) { externalServers.delete(w.path); send({ type: 'wtServer', path: w.path, running: false }); }
     }
@@ -4893,14 +4906,19 @@ function findWorktree(p) { return (settings.worktrees || []).find(w => w.path ==
 // Sticky base port per worktree, allocated GLOBALLY across all repos so two worktrees
 // (even in different repos of the same feature) never share a port. portStep (default 10)
 // leaves room for a repo's secondary ports (BFF, client) as PORT+1, PORT+2.
-function nextBasePort(repo) {
+// A port something already listens on is skipped too: a removed worktree's server can outlive its settings entry.
+async function nextBasePort(repo) {
   const cfg = projectConfig(repo) || {};
   const base = Number(cfg.basePort) || 5170;
   const step = Number(cfg.portStep) || 10;
   const used = new Set((settings.worktrees || []).filter(w => w.port).map(w => w.port));
-  let port = base;
-  while (used.has(port)) port += step;
-  return port;
+  const listening = new Set();
+  for (let port = base; port < base + 100 * step; port += step) {
+    if (used.has(port)) continue;
+    if (!(await portListening(port))) break;
+    listening.add(port);
+  }
+  return wtPorts.pickBasePort({ base, step, used, listening });
 }
 
 // A feature agent is about to edit a file (its edit hook asked, see mcp/agent-config.js). A file in a
@@ -5041,7 +5059,7 @@ async function doCreateWorktree({ repo, branch, base, feature, startPoint, insta
   const cfg = projectConfig(repo);
   const seeds = (cfg && cfg.seedFiles) ? cfg.seedFiles : wt.detectSeedFiles(repo);
   wt.copySeedFiles(repo, dest, seeds);
-  const entry = { path: dest, repo, branch, base, port: nextBasePort(repo), status: 'setup', feature: feature || null, autostart: true };
+  const entry = { path: dest, repo, branch, base, port: await nextBasePort(repo), status: 'setup', feature: feature || null, autostart: true };
   settings.worktrees = settings.worktrees || [];
   settings.worktrees.push(entry);
   saveState();
@@ -5075,7 +5093,7 @@ async function featureFromWorktree(dir, name) {
   }
   const base = (projectConfig(repo) || {}).defaultBase || 'dev';
   ensureProjectConfig(repo, base);
-  const entry = { path: dir, repo, branch: t.branch, base, port: nextBasePort(repo), status: 'setup', feature: name, autostart: true, adopted: true };
+  const entry = { path: dir, repo, branch: t.branch, base, port: await nextBasePort(repo), status: 'setup', feature: name, autostart: true, adopted: true };
   settings.worktrees = settings.worktrees || [];
   settings.worktrees.push(entry);
   saveState();
