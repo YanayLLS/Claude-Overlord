@@ -5204,6 +5204,13 @@ function showAccountMenu(e) {
     name.style.cssText = 'flex:1;white-space:nowrap;';
     name.textContent = acct.email || acct.label;
     const tools = [];
+    if (acct.signedIn === false) {
+      name.style.opacity = '.5';
+      const pill = document.createElement('span');
+      pill.textContent = 'Sign in';
+      pill.style.cssText = 'font-size:10px;padding:1px 6px;border-radius:8px;color:var(--yellow);border:1px solid currentColor;flex:none;';
+      row.append(dot, name, pill); row.title = 'Not signed in';
+    }
     if (!isActive) {
       const x = document.createElement('button');
       x.textContent = '×'; x.title = 'Remove';
@@ -5211,7 +5218,7 @@ function showAccountMenu(e) {
       x.onclick = (ev) => { ev.stopPropagation(); menu.remove(); api.send({ type: 'removeAccount', label: acct.label }); };
       tools.push(x);
     }
-    row.append(dot, name, ...tools);
+    if (!row.childNodes.length) row.append(dot, name); row.append(...tools);
     row.addEventListener('mouseenter', () => { row.style.background = 'rgba(205,214,244,.06)'; tools.forEach(t => { t.style.opacity = '1'; }); });
     row.addEventListener('mouseleave', () => { row.style.background = 'none'; tools.forEach(t => { t.style.opacity = '0'; }); });
     if (!isActive) row.onclick = () => { menu.remove(); api.send({ type: 'switchAccount', label: acct.label }); };

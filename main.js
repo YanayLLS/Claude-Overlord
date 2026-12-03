@@ -4169,7 +4169,7 @@ function getCurrentAccountInfo() {
     email,
     meta,
     hasCredentials,
-    accounts: data.accounts.map(a => ({ label: a.label, email: a.email, meta: a.meta })),
+    accounts: data.accounts.map(a => ({ label: a.label, email: a.email, meta: a.meta, signedIn: a.label === data.activeLabel ? hasCredentials : !acctCore.needsSignIn(data, a) })),
   };
 }
 
@@ -6492,7 +6492,7 @@ function apiHost() {
     prList: (o) => prClaimsApi.list(o), prMerge: (pr) => prClaimsApi.merge(pr), prApprove: (pr) => prClaimsApi.approve(pr),
     releasePause: (on, until, note) => releases.agentApi.pause(on, until, note),
     prFix: (pr) => prClaimsApi.fix(pr), prHide: ({ pr, how, undo, hours }) => prClaimsApi.hide(pr, how, undo, hours),
-    accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null })) }; },
+    accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null, signedIn: x.label === d.activeLabel ? !!getApiKey() : !acctCore.needsSignIn(d, x) })) }; },
     agentAccount: (id, label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); handleIpc({ type: 'setAgentAccount', id, label }); return { account: agents.get(id).account || null }; },
     accountSwitch: async (label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); await switchAccount(label); return { main: loadAccounts().activeLabel }; },
     prWatch: () => { const c = settings.prSettings || {}; return { enabled: !!c.enabled, repos: [...(c.repos || [])], locked: releases.releaseRepos() }; },
