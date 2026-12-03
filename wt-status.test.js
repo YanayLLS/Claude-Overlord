@@ -3,7 +3,15 @@ const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { execFileSync } = require('child_process');
-const { wtVerdict: verdict, wtRollup: rollup, worktreeStatus } = require('./wt-status');
+const { wtVerdict: verdict, wtRollup: rollup, countDirty, worktreeStatus } = require('./wt-status');
+
+test('countDirty skips lockfiles the install rewrote', () => {
+  assert.strictEqual(countDirty(''), 0);
+  assert.strictEqual(countDirty(' M package-lock.json'), 0);
+  assert.strictEqual(countDirty('M  web/pnpm-lock.yaml\n M yarn.lock'), 0);
+  assert.strictEqual(countDirty(' M package-lock.json\n M src/a.js\n?? new.txt'), 2);
+  assert.strictEqual(countDirty(' M my-package-lock.json.bak'), 1);
+});
 
 test('verdict: worst cost wins', () => {
   assert.strictEqual(verdict(null).level, 'unknown');

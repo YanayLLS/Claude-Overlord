@@ -26,11 +26,17 @@ function wtRollup(list) {
   return { ...worst, count: known.filter(v => v.level === worst.level).length };
 }
 
+// Lockfiles the worktree's own install rewrites are not work: a merged branch would read "1 file lost".
+const LOCKFILE_RE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock)$/;
+function countDirty(porcelain) {
+  return String(porcelain || '').split('\n').filter(l => l.trim() && !LOCKFILE_RE.test(l.trim().replace(/^\S+\s+/, '').replace(/^"|"$/g, ''))).length;
+}
+
 async function worktreeStatus(dir, base = 'dev', now = Date.now()) {
   const { git, aheadOf } = require('./branch-ahead');
   const porcelain = await git(dir, ['status', '--porcelain'], 20000);
   if (porcelain == null) return { level: 'unknown' };
-  const dirty = porcelain ? porcelain.split('\n').filter(Boolean).length : 0;
+  const dirty = countDirty(porcelain);
   const unpushed = parseInt(await git(dir, ['rev-list', '--count', 'HEAD', '--not', '--remotes'], 20000), 10) || 0;
   const ahead = await aheadOf(dir, base, now); // fetches origin/<base>, at most every 5 min
   let inBase = ahead === 0;
@@ -45,4 +51,4 @@ async function worktreeStatus(dir, base = 'dev', now = Date.now()) {
   return wtVerdict({ dirty, unpushed, ahead, inBase });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { WT_LEVELS, wtVerdict, wtRollup, worktreeStatus };
+if (typeof module !== 'undefined' && module.exports) module.exports = { WT_LEVELS, wtVerdict, wtRollup, countDirty, worktreeStatus };
