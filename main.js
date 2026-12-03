@@ -690,7 +690,7 @@ function followPrompts() {
     if (!a.archived && a._turnFile !== a.jsonlFile && (!a._sidScanAt || now - a._sidScanAt > 15000)) {
       a._sidScanAt = now;
       // ponytail: head re-read every 15 s until the first turn lands, then never again for this file
-      if (hasTurnRecord(a.jsonlFile)) a._turnFile = a.jsonlFile;
+      if (transcriptKindOf(a.jsonlFile) === 'chat') a._turnFile = a.jsonlFile; // a headless `claude -p` file it was wrongly bound to is not its own
       const stamp = `"session_id":"${a.sessionId}"`;
       const hit = a._turnFile !== a.jsonlFile && touchedSince(a, a.createdAt || 0).find(file => { try { return readTail(file, 64 * 1024).text.includes(stamp); } catch { return false; } }); // the id is on nearly every record
       if (hit) {
@@ -1272,6 +1272,9 @@ function chatDeliver(id, text, parts, erase, onSubmit, intoDialog = false) {
   const opts = { intoDialog, still: () => !e.done, onFail: failed, onSent: () => {
     send({ type: 'cliSent', id });
     if (intoDialog) return; // an answer: the transcript has it as the question's result, not a message
+    // the Chat view's messages are followed like typed ones: an agent bound to the wrong transcript (a headless
+    // `claude -p` taken for its /clear) moves to the file its message lands in, instead of sitting at "Sending…"
+    notePrompt(id, parts ? parts.filter(p => p.text).map(p => p.text).join('') : text);
     e.at = Date.now(); const l = unconfirmed.get(id) || []; if (!l.includes(e)) l.push(e); unconfirmed.set(id, l.slice(-20));
     // Idle and still not in the transcript: its Enter was lost (common right after a resume). Enter again; on an empty
     // box that's nothing. 4 s, not 10: the transcript has a sent message within a second or two.
