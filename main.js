@@ -4384,31 +4384,9 @@ function loginAgentToken(label) {
       } catch (e) { flog('agent token exchange failed:', e); res.writeHead(500); res.end('Sign-in failed: ' + e.message); finish(false); }
     });
     const timer = setTimeout(() => finish(false), 5 * 60000);
-    server.listen(0, '127.0.0.1', () => { login = acctCore.newLogin(server.address().port, acct.email); openClaudeLogin(login.url, claudeWebPartition(acct.email || label)); });
+    server.listen(0, '127.0.0.1', () => { login = acctCore.newLogin(server.address().port, acct.email); shell.openExternal(login.url).catch(() => finish(false)); });
   });
   return _agentLogin;
-}
-// Claude's sign-in page in an Overlord window, on a claude.ai cookie jar of claude-chat.js. Google/Apple popups stay in it;
-// it closes once the CLI's localhost callback hands it the success page. Returns the window.
-const CLAUDE_LOGIN_STAGING = 'persist:claude-web-signin'; // a new account's jar until its email is known
-function openClaudeLogin(url, partition) {
-  const ua = (app.userAgentFallback || '').replace(/\s+(Electron|overlord)\/\S+/gi, '');
-  const w = new BrowserWindow({ width: 520, height: 720, parent: mainWindow, autoHideMenuBar: true, title: 'Sign in to Claude', backgroundColor: '#ffffff', webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  w.webContents.setUserAgent(ua);
-  w.webContents.setWindowOpenHandler(({ url: u }) => isAuthUrl(u) ? { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { partition } } } : (/^https?:/.test(u) && shell.openExternal(u), { action: 'deny' }));
-  w.webContents.on('did-navigate', (_e, u) => { if (/\/oauth\/code\/(success|callback)/.test(u)) setTimeout(() => { if (!w.isDestroyed()) w.close(); }, 1200); });
-  w.loadURL(url).catch(() => {});
-  return w;
-}
-// A new account signed in on the staging jar: its claude.ai/claude.com cookies move to its own jar.
-async function moveClaudeCookies(from, to) {
-  const { session } = require('electron'), src = session.fromPartition(from), dst = session.fromPartition(to);
-  for (const c of await src.cookies.get({})) {
-    if (!/(^|\.)claude\.(ai|com)$/.test(c.domain.replace(/^\./, ''))) continue;
-    await dst.cookies.set({ url: `https://${c.domain.replace(/^\./, '')}${c.path || '/'}`, name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly,
-      sameSite: c.sameSite, expirationDate: c.expirationDate, ...(c.hostOnly ? {} : { domain: c.domain }) }).catch(() => {});
-  }
-  await src.clearStorageData();
 }
 function spawnAfterAgentLogin(id) {
   const a = agents.get(id);
@@ -5670,9 +5648,9 @@ function handleIpc(msg) {
       if (!claudeChat) break;
       if (!url) { claudeChat.hide(); send({ type: 'claudeChat', id: msg.id, ok: false }); break; }
       const z = mainWindow.webContents.getZoomFactor();
-      const email = a.account ? (findAccount(loadAccounts(), a.account) || {}).email || a.account : getAccountEmail();
-      claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) }, claudeWebPartition(email));
-      const vw = claudeChat._views.get(msg.id); if (vw) vw.view._email = /@/.test(email || '') ? email : null;
+      const acct = a.account || getAccountEmail();
+      claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) }, claudeWebPartition(acct));
+      const vw = claudeChat._views.get(msg.id); if (vw) vw.view._email = /@/.test(acct || '') ? acct : (findAccount(loadAccounts(), acct) || {}).email || null;
       send({ type: 'claudeChat', id: msg.id, ok: true, url });
       break;
     }
@@ -6413,27 +6391,18 @@ function handleIpc(msg) {
           saveAccountsFile(curData);
         } catch {}
       }
-      // Run claude auth login. Its sign-in page opens in an Overlord window, not the system browser: the CLI opens it
-      // through BROWSER, which hands the URL over in a file. The claude.ai cookie that page leaves behind then signs
-      // the Claude chat in too (claude-chat.js), with no second login. The CLI still writes the credentials itself.
-      const urlFile = path.join(STATE_DIR, 'claude-login-url.txt'), opener = path.join(STATE_DIR, 'claude-login-browser.cmd');
-      try { fs.unlinkSync(urlFile); } catch {}
-      fs.writeFileSync(opener, `@echo %* > "${urlFile}"\r\n`); // ponytail: Windows only, like the rest of Overlord's spawning
-      const loginProc = spawn('claude', ['auth', 'login'], { shell: true, stdio: 'ignore', detached: true, env: { ...process.env, BROWSER: opener } });
+      // Run claude auth login — opens browser for OAuth
+      const loginProc = spawn('claude', ['auth', 'login'], { shell: true, stdio: 'ignore', detached: true });
       loginProc.unref();
-      let loginWin = null;
       // Watch credentials file for changes
       let prevToken = getApiKey();
       const checkInterval = setInterval(() => {
-        if (!loginWin) try { const u = fs.readFileSync(urlFile, 'utf8').trim().replace(/^"|"$/g, ''); fs.unlinkSync(urlFile); if (/^https:\/\//.test(u)) loginWin = openClaudeLogin(u, CLAUDE_LOGIN_STAGING); } catch {}
         const newToken = getApiKey();
         if (newToken && newToken !== prevToken) {
           clearInterval(checkInterval);
           _cachedAuthStatus = null;
           refreshAuthStatus(true).then(() => {
             const email = getAccountEmail();
-            moveClaudeCookies(CLAUDE_LOGIN_STAGING, claudeWebPartition(email)).catch(() => {});
-            if (loginWin && !loginWin.isDestroyed()) loginWin.close();
             const data = loadAccounts();
             data.activeLabel = null;
             saveAccountsFile(data);
