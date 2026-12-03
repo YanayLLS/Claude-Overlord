@@ -40,6 +40,8 @@ let localApi = null, localApiServer = null; // the local API (Settings → Local
 const { writeAgentConfig, settingsFlags, removeAgentConfig, askFile } = require('./mcp/agent-config');
 const { spareFits } = require('./spare-core');
 const { createPreviewController } = require('./preview-pane');
+const { sessionUrlFor, createClaudeChat } = require('./claude-chat');
+let claudeChat = null;
 const { createPtyClient, pipePathFor, hostLauncher } = require('./pty-client');
 const { createTermPane, termPaneKeys } = require('./term-pane');
 const { startKillGuard } = require('./kill-guard');
@@ -5639,6 +5641,17 @@ function handleIpc(msg) {
       send({ type: 'focused', id: msg.id });
       break;
     case 'previewToggle': if (preview) (msg.visible ? preview.show() : preview.hide()); break;
+    case 'claudeChatShow': { // the renderer's #conversation rectangle, or none: hide
+      const a = msg.id != null && agents.get(msg.id), b = msg.bounds;
+      if (a && (!a._cc || Date.now() - a._cc.at > 10000)) a._cc = { at: Date.now(), url: sessionUrlFor(a) }; // ponytail: re-read at most every 10 s (resize storms)
+      const url = settings.claudeChat && a && b && b.width > 0 && a._cc.url;
+      if (!claudeChat) break;
+      if (!url) { claudeChat.hide(); send({ type: 'claudeChat', id: msg.id, ok: false }); break; }
+      const z = mainWindow.webContents.getZoomFactor();
+      claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) });
+      send({ type: 'claudeChat', id: msg.id, ok: true, url });
+      break;
+    }
     case 'previewSetBounds': if (preview && msg.bounds) { const z = mainWindow.webContents.getZoomFactor(), b = msg.bounds; preview.setBounds({ x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); } break; // CSS px -> DIP (app zoom)
     case 'previewLoad': if (preview) preview.load(msg.url); break;
     case 'previewReload': if (preview) preview.reload(); break;
@@ -7555,6 +7568,13 @@ app.whenReady().then(() => {
   _ptyHostReady.then(() => termPane.start()).catch((e) => flog(`Terminals pane failed to start: ${e.message}`));
   // A scratch instance (own state dir: tests, verification runs) stays killable; the guard is for the user's real one.
   if (!process.env.OVERLORD_STATE_DIR) _ptyHostReady.then(() => startKillGuard({ getChildPids: () => app.getAppMetrics().map(m => m.pid), log: flog }));
+  // Claude chat setting: claude.ai/code's own chat for the agent, over the chat pane (claude-chat.js). Same cookie jar as the
+  // agents' browser, so a claude.ai login there counts here. Links it opens go to the system browser.
+  claudeChat = createClaudeChat({
+    makeView: () => { const ua = (app.userAgentFallback || '').replace(/\s+(Electron|overlord)\/\S+/gi, ''); const v = new WebContentsView({ webPreferences: { partition: 'persist:overlord-browser', contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      v.webContents.setUserAgent(ua); v.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; }); return v; },
+    attach: (v) => mainWindow.contentView.addChildView(v), detach: (v) => mainWindow.contentView.removeChildView(v),
+  });
   preview = createPreviewController({ window: mainWindow, registry: browserRegistry, send, writeToAgent: (id, text) => handleTermInput(id, text) });
   docs = createDocs({
     send, settings, saveState, log: flog, focusWindow: focusMainWindow,

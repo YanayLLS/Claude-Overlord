@@ -330,6 +330,7 @@ body.world-mode #hdr-chat { display: none; }
 /* Prompt rail on the Chat view's right edge, like the terminal's */
 #chat-rail { display: none; }
 :root body #term:has(#conversation.open) { position: relative; }
+:root body #term.cc #term-order.open, :root body #term.cc #chat-rail { display: none; } /* Claude chat setting: claude.ai's own composer, over #conversation */
 :root body #term:has(#conversation.open) #chat-rail.has { display: block; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); z-index: 2; padding: 6px 4px 6px 14px; cursor: pointer; }
 #chat-rail .cr-dashes { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; max-height: 60vh; overflow: hidden; }
 #chat-rail .cr-dashes i { display: block; width: 10px; height: 2px; border-radius: 1px; background: var(--dim); opacity: .45; transition: width .15s, opacity .15s, background .15s; }

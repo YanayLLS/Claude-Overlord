@@ -1387,6 +1387,7 @@ button:focus-visible { outline-offset:0; }
       <div class="set-group">
         <label class="settings-label set-row"><span class="set-text"><span class="set-name">Bypass permissions</span><span class="set-sub">New agents skip approval prompts</span></span><input type="checkbox" id="chk-bypass" onchange="onBypassChange(this.checked)" /></label>
         <label class="settings-label set-row" title="Agents show in the Claude app and at claude.ai/code. Running agents switch as soon as each is idle."><span class="set-text"><span class="set-name">Remote Control</span><span class="set-sub">Continue agents in the Claude app</span></span><input type="checkbox" id="chk-remote-control" checked onchange="api.send({ type: 'saveSettings', settings: { remoteControl: this.checked } })" /></label>
+        <label class="settings-label set-row" title="Test: claude.ai/code's chat for each agent instead of Overlord's. Needs Remote Control and a claude.ai login in the agents' browser."><span class="set-text"><span class="set-name">Claude chat</span><span class="set-sub">claude.ai's chat in place of ours</span></span><input type="checkbox" id="chk-claude-chat" onchange="claudeChatOn = this.checked; api.send({ type: 'saveSettings', settings: { claudeChat: this.checked } }); syncClaudeChat(true)" /></label>
         <label class="settings-label set-row" title="An agent you don't have open closes its Claude after 5 idle minutes (☾ on its card). Opening it or sending it a message resumes the same session: a few seconds, up to a minute for a long chat. Sleeping agents aren't reachable from Remote Control."><span class="set-text"><span class="set-name">CPU saving</span><span class="set-sub">Idle agents sleep until you open them</span></span><input type="checkbox" id="chk-cpu-saving" onchange="api.send({ type: 'saveSettings', settings: { cpuSaving: this.checked } })" /></label>
         <div class="set-row"><span class="set-text"><span class="set-name">Plan budget</span><span class="set-sub">Monthly, for the footer's usage %</span></span><span class="set-ctl"><span class="field-unit">$</span><input type="number" class="settings-input set-num" id="inp-budget" min="1" step="1" onchange="onBudgetChange(this.value)" aria-label="Plan budget in dollars" /></span></div>
       </div>
@@ -3431,6 +3432,7 @@ for (const ev of ['pointerup', 'pointercancel', 'dragend', 'blur']) window.addEv
   if (_renderHeld) { _renderHeld = false; setTimeout(scheduleRender); } // after the click handler runs
 });
 function render() {
+  syncClaudeChat();
   if (_dragId != null || _dragFolder != null || _dragTop != null) return; // never rebuild the list mid-drag — it cancels native drag-and-drop
   if (_renaming) return; // rebuilding would destroy the inline rename input
   if (_listPressed) { _renderHeld = true; return; }
@@ -4447,6 +4449,22 @@ function jumpPrompt(dir) {
   else x.terminal.scrollToLine(Math.max(0, promptLines[newIdx] - 1));
 }
 
+// ── Claude chat setting: claude.ai/code's chat over #conversation (claude-chat.js draws it, a native view) ──
+// Sends the rectangle whenever agent or size changes; main answers 'claudeChat' ok:false when the agent has no remote
+// session yet, and our chat stays. ponytail: the native view sits above HTML, so menus/dialogs over the chat hide under it.
+let claudeChatOn = false, _ccKey = '';
+function syncClaudeChat(force) {
+  const cv = document.getElementById('conversation'); if (!cv) return;
+  const r = cv.getBoundingClientRect(), on = claudeChatOn && selectedId != null && cv.classList.contains('open') && r.width > 0 && r.height > 0;
+  const key = on ? [selectedId, r.x, r.y, r.width, r.height].map(Math.round).join() : '';
+  if (!force && key === _ccKey) return;
+  _ccKey = key;
+  if (!on) document.getElementById('term').classList.remove('cc');
+  api.send({ type: 'claudeChatShow', id: on ? selectedId : null, bounds: on ? { x: r.x, y: r.y, width: r.width, height: r.height } : null });
+}
+new ResizeObserver(() => syncClaudeChat()).observe(document.getElementById('conversation'));
+window.addEventListener('resize', () => syncClaudeChat());
+
 // ── Terminal / conversation tabs ───────────────────────
 function switchTermTab(tab) {
   if (tab !== termTab && selectedId != null) chatComposer.carryDraft(termTab, tab); // what you were typing comes along
@@ -4475,6 +4493,7 @@ function switchTermTab(tab) {
   updateScrollBtn();
   positionNameChip();
   updateDeadOverlay();
+  syncClaudeChat();
 }
 
 // The agent's event feed (prompts, replies, tools) — the world view's Conversation tab reads it.
@@ -4958,6 +4977,7 @@ function handleAgentMsg(msg) {
       if (msg.stats.effort !== a.stats?.effort) agentEffort.delete(msg.id); a.stats = msg.stats; scheduleRender(); } break; }
     case 'folderSelected': addAgent(msg.path); break;
     case 'focused': selectedId = msg.id; scheduleRender(); break;
+    case 'claudeChat': document.getElementById('term').classList.toggle('cc', !!msg.ok && msg.id === selectedId); break;
     case 'focusFromNotification': focusAgent(msg.id); break;
     case 'settings': applySettings(msg.settings); renderBookmarks(msg.settings.bookmarks || []); break;
     case 'toast': showToast(msg.text + (msg.redo ? ' · Redo' : ''), msg.redo ? () => api.send({ type: 'undoTurn', cwd: msg.redo.cwd, edits: msg.redo.edits }) : undefined); break; // Undo this turn: Redo on the toast
@@ -5684,6 +5704,7 @@ function applySettings(s) {
     if (chk) chk.checked = bypassPermissions;
   }
   if (s.remoteControl !== undefined) document.getElementById('chk-remote-control').checked = s.remoteControl;
+  claudeChatOn = !!s.claudeChat; document.getElementById('chk-claude-chat').checked = claudeChatOn; syncClaudeChat(true);
   document.getElementById('chk-terminals-in-app').checked = s.terminalsInApp !== false;
   if (s.englishOnFocus !== undefined) document.getElementById('chk-english-focus').checked = s.englishOnFocus;
   if (s.cpuSaving !== undefined) document.getElementById('chk-cpu-saving').checked = s.cpuSaving;
