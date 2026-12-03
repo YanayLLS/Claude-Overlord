@@ -5203,6 +5203,13 @@ function showAccountMenu(e) {
     const name = document.createElement('span');
     name.style.cssText = 'flex:1;white-space:nowrap;';
     name.textContent = acct.email || acct.label;
+    if (/^(team|enterprise)$/.test(acct.meta?.subscriptionType || '')) { // an org login: briefcase
+      const work = document.createElement('span');
+      work.title = 'Work (' + acct.meta.subscriptionType + ')';
+      work.style.cssText = 'display:inline-flex;vertical-align:-2px;margin-left:6px;opacity:.75;';
+      work.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2M2 13h20"/></svg>';
+      name.append(work);
+    }
     const tools = [];
     if (acct.signedIn === false) {
       name.style.opacity = '.5';
