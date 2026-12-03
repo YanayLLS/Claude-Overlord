@@ -32,11 +32,12 @@ function createClaudeChat({ makeView, attach, detach, keep = 4 }) {
   const views = new Map(); // agentId -> { view, url }, oldest first
   let shown = null;
   function hide() { if (shown) { try { detach(shown.view); } catch {} shown = null; } }
-  function show(id, url, bounds) {
+  // partition: the claude.ai login of the agent's account (one cookie jar per Overlord account)
+  function show(id, url, bounds, partition) {
     let v = views.get(id);
-    if (v && v.url !== url) { close(id); v = null; } // a new remote session (Remote Control toggled, /resume)
+    if (v && (v.url !== url || v.partition !== partition)) { close(id); v = null; } // a new remote session (Remote Control toggled, /resume) or account
     if (!v) {
-      v = { view: makeView(), url }; v.view.webContents.loadURL(url).catch(() => {});
+      v = { view: makeView(partition), url, partition }; v.view.webContents.loadURL(url).catch(() => {});
       views.set(id, v);
       while (views.size > keep) close(views.keys().next().value);
     } else { views.delete(id); views.set(id, v); } // most recent last
@@ -52,4 +53,10 @@ function createClaudeChat({ makeView, attach, detach, keep = 4 }) {
   return { show, hide, close, _views: views };
 }
 
-module.exports = { sessionUrlFrom, sessionUrlFor, createClaudeChat };
+// claude.ai's web app signs in with its own cookie, never the CLI's OAuth token (it logs out on one), so each
+// Overlord account keeps its own persistent jar and signs in there once.
+const partitionFor = (account) => 'persist:claude-web-' + String(account || 'main').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+// sign-in popups (Google, Apple) stay in the app so the cookie lands in the account's jar; anything else opens outside
+const isAuthUrl = (u) => /^https:\/\/([a-z0-9-]+\.)*(claude\.ai|claude\.com|anthropic\.com|google\.com|apple\.com)\//i.test(String(u || ''));
+
+module.exports = { sessionUrlFrom, sessionUrlFor, createClaudeChat, partitionFor, isAuthUrl };

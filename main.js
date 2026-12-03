@@ -40,7 +40,7 @@ let localApi = null, localApiServer = null; // the local API (Settings → Local
 const { writeAgentConfig, settingsFlags, removeAgentConfig, askFile } = require('./mcp/agent-config');
 const { spareFits } = require('./spare-core');
 const { createPreviewController } = require('./preview-pane');
-const { sessionUrlFor, createClaudeChat } = require('./claude-chat');
+const { sessionUrlFor, createClaudeChat, partitionFor: claudeWebPartition, isAuthUrl } = require('./claude-chat');
 let claudeChat = null;
 const { createPtyClient, pipePathFor, hostLauncher } = require('./pty-client');
 const { createTermPane, termPaneKeys } = require('./term-pane');
@@ -5648,7 +5648,9 @@ function handleIpc(msg) {
       if (!claudeChat) break;
       if (!url) { claudeChat.hide(); send({ type: 'claudeChat', id: msg.id, ok: false }); break; }
       const z = mainWindow.webContents.getZoomFactor();
-      claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) });
+      const acct = a.account || getAccountEmail();
+      claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) }, claudeWebPartition(acct));
+      const vw = claudeChat._views.get(msg.id); if (vw) vw.view._email = /@/.test(acct || '') ? acct : (findAccount(loadAccounts(), acct) || {}).email || null;
       send({ type: 'claudeChat', id: msg.id, ok: true, url });
       break;
     }
@@ -7568,11 +7570,16 @@ app.whenReady().then(() => {
   _ptyHostReady.then(() => termPane.start()).catch((e) => flog(`Terminals pane failed to start: ${e.message}`));
   // A scratch instance (own state dir: tests, verification runs) stays killable; the guard is for the user's real one.
   if (!process.env.OVERLORD_STATE_DIR) _ptyHostReady.then(() => startKillGuard({ getChildPids: () => app.getAppMetrics().map(m => m.pid), log: flog }));
-  // Claude chat setting: claude.ai/code's own chat for the agent, over the chat pane (claude-chat.js). Same cookie jar as the
-  // agents' browser, so a claude.ai login there counts here. Links it opens go to the system browser.
+  // Claude chat setting: claude.ai/code's own chat for the agent, over the chat pane (claude-chat.js). claude.ai takes only its
+  // own login cookie, so each Overlord account has a jar of its own (signed in once, email filled in). Sign-in popups stay in
+  // the app so the cookie lands there; other links go to the system browser.
   claudeChat = createClaudeChat({
-    makeView: () => { const ua = (app.userAgentFallback || '').replace(/\s+(Electron|overlord)\/\S+/gi, ''); const v = new WebContentsView({ webPreferences: { partition: 'persist:overlord-browser', contextIsolation: true, nodeIntegration: false, sandbox: true } });
-      v.webContents.setUserAgent(ua); v.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; }); return v; },
+    makeView: (partition) => { const ua = (app.userAgentFallback || '').replace(/\s+(Electron|overlord)\/\S+/gi, ''); const v = new WebContentsView({ webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      v.webContents.setUserAgent(ua);
+      v.webContents.setWindowOpenHandler(({ url }) => { if (isAuthUrl(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { partition } } }; if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+      v.webContents.on('did-finish-load', () => { const email = v._email; if (!email || !/\/login/.test(v.webContents.getURL())) return; // the account's address in the sign-in form
+        v.webContents.executeJavaScript(`(()=>{const i=document.querySelector('input[type=email],input[name=email]');if(!i||i.value)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(email)});i.dispatchEvent(new Event('input',{bubbles:true}));})()`).catch(() => {}); });
+      return v; },
     attach: (v) => mainWindow.contentView.addChildView(v), detach: (v) => mainWindow.contentView.removeChildView(v),
   });
   preview = createPreviewController({ window: mainWindow, registry: browserRegistry, send, writeToAgent: (id, text) => handleTermInput(id, text) });

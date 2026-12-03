@@ -4455,7 +4455,10 @@ function jumpPrompt(dir) {
 let claudeChatOn = false, _ccKey = '';
 function syncClaudeChat(force) {
   const cv = document.getElementById('conversation'); if (!cv) return;
-  const r = cv.getBoundingClientRect(), on = claudeChatOn && selectedId != null && cv.classList.contains('open') && r.width > 0 && r.height > 0;
+  const r = cv.getBoundingClientRect();
+  // The view is native, drawn above all HTML: anything over the chat (Settings, a menu, a dialog) puts it away until it closes.
+  const covered = () => [[.5, .5], [.1, .1], [.9, .1], [.1, .9], [.9, .9]].some(([fx, fy]) => { const el = document.elementFromPoint(r.x + r.width * fx, r.y + r.height * fy); return el && !cv.contains(el); });
+  const on = claudeChatOn && selectedId != null && cv.classList.contains('open') && r.width > 0 && r.height > 0 && !covered();
   const key = on ? [selectedId, r.x, r.y, r.width, r.height].map(Math.round).join() : '';
   if (!force && key === _ccKey) return;
   _ccKey = key;
@@ -4463,6 +4466,8 @@ function syncClaudeChat(force) {
   api.send({ type: 'claudeChatShow', id: on ? selectedId : null, bounds: on ? { x: r.x, y: r.y, width: r.width, height: r.height } : null });
 }
 new ResizeObserver(() => syncClaudeChat()).observe(document.getElementById('conversation'));
+let _ccRaf = 0; // a modal or menu opening changes classes/styles somewhere: re-check once per frame
+new MutationObserver(() => { if (claudeChatOn && !_ccRaf) _ccRaf = requestAnimationFrame(() => { _ccRaf = 0; syncClaudeChat(); }); }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden'] });
 window.addEventListener('resize', () => syncClaudeChat());
 
 // ── Terminal / conversation tabs ───────────────────────
