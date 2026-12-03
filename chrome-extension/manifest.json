@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Overlord · Claude sign-in",
+  "version": "1.0.0",
+  "description": "Signs Overlord's Claude chat in with your claude.ai login from Chrome.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtsBP7BNR7okMY4twH4W/OXAIwx2RjvQIWvNfG/B6768G8TcYV5GqKxWwwPIr5Ep2JSP6C+UQX1EkuuNRVOU275X6aE6WWtfsoS+wKJzb+kRI4zOacl5DIY3kCqbyKBFAhVNDcCzsUfLGW0Dx0e2YCXan4y2vPh4gJRJFR1laHvW3XbQS+Oq2QFVKBYM2eEx+OAH7INHYO1pW83mmnM2H5V4o2lqWri9mnyMeRWnzpYwGzcrFbJx1xvowKuUDby6cSyFrLzUN2kJeWRdzVC81Wja0Sq4f+RZuGE6Z3P+AZGNSxYXk6WmWofcwL2ykJ+nEmi0xHtOkrj8/EWfCnuAlAwIDAQAB",
+  "permissions": [
+    "cookies",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://claude.ai/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

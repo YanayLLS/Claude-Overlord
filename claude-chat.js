@@ -50,7 +50,9 @@ function createClaudeChat({ makeView, attach, detach, keep = 4 }) {
     views.delete(id);
     try { v.view.webContents.close(); } catch {}
   }
-  return { show, hide, close, _views: views };
+  // a fresh login landed in this jar: its pages load again, now signed in
+  function reloadPartition(partition) { for (const v of views.values()) if (v.partition === partition) v.view.webContents.loadURL(v.url).catch(() => {}); }
+  return { show, hide, close, reloadPartition, _views: views };
 }
 
 // claude.ai's web app signs in with its own cookie, never the CLI's OAuth token (it logs out on one), so each
@@ -59,4 +61,26 @@ const partitionFor = (account) => 'persist:claude-web-' + String(account || 'mai
 // sign-in popups (Google, Apple) stay in the app so the cookie lands in the account's jar; anything else opens outside
 const isAuthUrl = (u) => /^https:\/\/([a-z0-9-]+\.)*(claude\.ai|claude\.com|anthropic\.com|google\.com|apple\.com)\//i.test(String(u || ''));
 
-module.exports = { sessionUrlFrom, sessionUrlFor, createClaudeChat, partitionFor, isAuthUrl };
+// ── Sign-in from Chrome (chrome-extension/) ──
+// The extension posts your claude.ai cookies from Chrome and the organizations that login belongs to. It has a fixed id
+// (the manifest's key), so only its Origin is taken.
+const EXT_ORIGIN = 'chrome-extension://abdiebelpabkflgleedbodkipaikhhka';
+const LOGIN_PORT = 47613;
+// Which Overlord accounts that login is: the main login and every saved one whose organization is among orgs.
+// accounts: [{ key, org }] (key = what an agent's jar is named by: its account label, or the main login's email).
+function jarsForOrgs(orgs, accounts) {
+  const set = new Set((orgs || []).filter(Boolean));
+  return [...new Set(accounts.filter((a) => a.key && a.org && set.has(a.org)).map((a) => a.key))];
+}
+// Chrome's cookies → Electron's cookies.set details. Cloudflare's own are left out: they're bound to Chrome's
+// browser and address, so Overlord passes its own challenge.
+function webCookies(cookies) {
+  return (cookies || []).filter((c) => c && c.name && /(^|\.)claude\.ai$/.test(String(c.domain || '')) && !/^(cf_|__cf)/.test(c.name)).map((c) => {
+    const host = String(c.domain).replace(/^\./, '');
+    return { url: `https://${host}${c.path || '/'}`, name: c.name, value: String(c.value), path: c.path || '/', secure: !!c.secure, httpOnly: !!c.httpOnly,
+      ...(['unspecified', 'no_restriction', 'lax', 'strict'].includes(c.sameSite) ? { sameSite: c.sameSite } : {}),
+      ...(c.expirationDate ? { expirationDate: c.expirationDate } : {}), ...(c.hostOnly ? {} : { domain: c.domain }) };
+  });
+}
+
+module.exports = { sessionUrlFrom, sessionUrlFor, createClaudeChat, partitionFor, isAuthUrl, EXT_ORIGIN, LOGIN_PORT, jarsForOrgs, webCookies };

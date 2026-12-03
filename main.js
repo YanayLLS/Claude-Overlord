@@ -40,7 +40,7 @@ let localApi = null, localApiServer = null; // the local API (Settings → Local
 const { writeAgentConfig, settingsFlags, removeAgentConfig, askFile } = require('./mcp/agent-config');
 const { spareFits } = require('./spare-core');
 const { createPreviewController } = require('./preview-pane');
-const { sessionUrlFor, createClaudeChat, partitionFor: claudeWebPartition, isAuthUrl } = require('./claude-chat');
+const { sessionUrlFor, createClaudeChat, partitionFor: claudeWebPartition, isAuthUrl, EXT_ORIGIN, LOGIN_PORT, jarsForOrgs, webCookies } = require('./claude-chat');
 let claudeChat = null;
 const { createPtyClient, pipePathFor, hostLauncher } = require('./pty-client');
 const { createTermPane, termPaneKeys } = require('./term-pane');
@@ -4116,6 +4116,37 @@ function backfillUsageCosts() {
 }
 let lastUsage = null;
 
+// Your claude.ai login from Chrome, handed over by chrome-extension/ (Google SSO stays in your own browser). Loopback only,
+// from the extension's fixed origin only, write-only: it lands in the jar of each Overlord account whose organization
+// it belongs to, and that account's Claude chat reloads signed in. Self-check of the pure parts: claude-chat.test.js
+function startClaudeLoginServer() {
+  const orgOf = (creds) => creds?.claudeAiOauth?.organizationUuid || null;
+  const srv = http.createServer((req, res) => {
+    const done = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method !== 'POST' || req.url !== '/claude-login' || req.headers.origin !== EXT_ORIGIN) return done(403, { error: 'forbidden' });
+    let raw = ''; req.on('data', (c) => { raw += c; if (raw.length > 256 * 1024) req.destroy(); });
+    req.on('end', async () => {
+      try {
+        const { cookies, orgs } = JSON.parse(raw);
+        let mainCreds = null; try { mainCreds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
+        const accounts = [{ key: getAccountEmail(), org: orgOf(mainCreds) }, ...loadAccounts().accounts.map((a) => ({ key: a.label, org: orgOf(a.credentials) }))];
+        const jars = jarsForOrgs(orgs, accounts), list = webCookies(cookies), sk = (list.find((c) => c.name === 'sessionKey') || {}).value;
+        if (!sk) return done(400, { error: 'no claude.ai login' });
+        for (const key of jars) {
+          const partition = claudeWebPartition(key), ses = require('electron').session.fromPartition(partition);
+          const had = (await ses.cookies.get({ url: 'https://claude.ai/', name: 'sessionKey' }))[0];
+          if (had && had.value === sk) continue; // the extension re-sends every 5 minutes: same login, nothing to do
+          for (const c of list) await ses.cookies.set(c).catch((e) => flog(`claude login: cookie ${c.name}: ${e.message}`));
+          flog(`claude login from Chrome → ${key}`);
+          if (claudeChat) claudeChat.reloadPartition(partition);
+        }
+        done(200, { accounts: jars.length });
+      } catch (e) { done(400, { error: e.message }); }
+    });
+  });
+  srv.on('error', (e) => flog(`claude login server: ${e.message}`)); // port taken (a second Overlord): the extension reaches the first
+  srv.listen(LOGIN_PORT, '127.0.0.1');
+}
 function getApiKey() {
   try {
     const creds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
@@ -7582,6 +7613,7 @@ app.whenReady().then(() => {
       return v; },
     attach: (v) => mainWindow.contentView.addChildView(v), detach: (v) => mainWindow.contentView.removeChildView(v),
   });
+  startClaudeLoginServer();
   preview = createPreviewController({ window: mainWindow, registry: browserRegistry, send, writeToAgent: (id, text) => handleTermInput(id, text) });
   docs = createDocs({
     send, settings, saveState, log: flog, focusWindow: focusMainWindow,

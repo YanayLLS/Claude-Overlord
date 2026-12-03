@@ -20,4 +20,16 @@ cc.show(3, 'u3b', b);
 assert.strictEqual(cc._views.get(3).url, 'u3b'); // a new remote session replaces the view
 cc.show(3, 'u3b', b, 'p2');
 assert.strictEqual(cc._views.get(3).partition, 'p2'); // another account's login replaces it too
+const { jarsForOrgs, webCookies } = require('./claude-chat');
+assert.deepStrictEqual(jarsForOrgs(['o1', 'o9'], [{ key: 'main@x', org: 'o1' }, { key: 'two', org: 'o2' }, { key: 'main@x', org: 'o1' }, { key: 'three', org: null }]), ['main@x']);
+assert.deepStrictEqual(jarsForOrgs([], [{ key: 'a', org: 'o1' }]), []);
+const wc = webCookies([
+  { domain: '.claude.ai', name: 'sessionKey', value: 'v', path: '/', secure: true, httpOnly: true, sameSite: 'lax', expirationDate: 9, hostOnly: false },
+  { domain: 'claude.ai', name: 'lastActiveOrg', value: 'o', path: '/', hostOnly: true, sameSite: 'weird' },
+  { domain: '.claude.ai', name: 'cf_clearance', value: 'x' },
+  { domain: '.evil.com', name: 'sessionKey', value: 'x' },
+]);
+assert.deepStrictEqual(wc.map((c) => c.name), ['sessionKey', 'lastActiveOrg']); // Cloudflare's and other sites' dropped
+assert.strictEqual(wc[0].domain, '.claude.ai'); assert.strictEqual(wc[0].url, 'https://claude.ai/');
+assert(!('domain' in wc[1]) && !('sameSite' in wc[1])); // host-only stays host-only; unknown sameSite left to the default
 console.log('claude-chat ok');
