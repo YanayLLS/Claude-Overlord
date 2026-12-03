@@ -320,3 +320,11 @@ test('agent_focus shows that agent in the Overlord window; an unknown agent is a
   assert.deepStrictEqual(h.calls, [['focus', 1]]);
   await assert.rejects(api.call('agent_focus', { agentId: 99 }), { status: 404 });
 });
+
+test('feature_remove hands the worktree, branch, folder and PR wait to the host', async () => {
+  let got;
+  const api = createApi(fakeHost({ featureRemove: (x) => { got = x; return { removed: true, folder: 'after-merge' }; } }));
+  assert.deepStrictEqual(await api.call('feature_remove', { path: 'C:/w/fix-a', deleteBranch: true, deleteFolder: true, defer: { pr: '12', slug: 'o/r' } }), { removed: true, folder: 'after-merge' });
+  assert.deepStrictEqual(got, { path: 'C:/w/fix-a', deleteBranch: true, deleteFolder: true, defer: { pr: 12, slug: 'o/r' } });
+  await assert.rejects(api.call('feature_remove', {}), { status: 400 });
+});

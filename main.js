@@ -4996,6 +4996,30 @@ function deleteWorktreeFolder({ repo, path: dest, branch }, deleteBranch) {
 
 // Closed worktrees whose branch had an open PR (wt-cleanup.js): folder and branch go once that PR merges.
 const wtCleanup = require('./wt-cleanup');
+
+// Remove a feature's worktree: its dev server and agents stop, it leaves the sidebar, its folder goes in the background.
+// msg: { path, deleteBranch, defer: { pr, slug } (folder and branch wait for that PR to merge), deleteFolder (also an adopted one) }.
+function removeWorktreeEntry(msg) {
+  const entry = findWorktree(msg.path);
+  if (!entry) return { removed: false };
+  stopDevServer(msg.path);
+  for (const [id, a] of agents) { if (holders.insideDir(a.cwd, msg.path)) closeAgent(id); } // also agents working in a subfolder
+  // Optimistic: drop from state + UI now so it feels instant; deleting node_modules
+  // (thousands of files) is slow, so run the actual git worktree removal in the background.
+  settings.worktrees = (settings.worktrees || []).filter(w => w.path !== msg.path);
+  saveState();
+  send({ type: 'settings', settings: publicSettings() });
+  if (entry.adopted && !msg.deleteFolder) { send({ type: 'toast', text: `${path.basename(entry.path)} left the feature; folder kept` }); return { removed: true, folder: 'kept' }; }
+  const d = msg.defer; // { pr, slug }: its branch has an open PR, so the folder and branch wait for the merge
+  if (d && Number(d.pr) > 0 && wtCleanup.prQueryArgs(d.slug, entry.branch)) {
+    settings.pendingCleanups = wtCleanup.addPending(settings.pendingCleanups, { repo: entry.repo, path: entry.path, branch: entry.branch, slug: d.slug, pr: Number(d.pr), at: Date.now() });
+    saveState();
+    send({ type: 'toast', text: `${entry.branch}: deleted when PR #${Number(d.pr)} merges` });
+    return { removed: true, folder: 'after-merge' };
+  }
+  deleteWorktreeFolder(entry, msg.deleteBranch);
+  return { removed: true, folder: 'deleting' };
+}
 // { path: { pr, slug } } for each worktree whose branch has an open PR; the Remove dialog words itself from it.
 async function openPrFor(entry) {
   if (!entry || !entry.branch) return null;
@@ -5506,24 +5530,7 @@ function handleIpc(msg) {
       break;
     }
     case 'removeWorktree': {
-      const entry = findWorktree(msg.path);
-      if (!entry) break;
-      stopDevServer(msg.path);
-      for (const [id, a] of agents) { if (holders.insideDir(a.cwd, msg.path)) closeAgent(id); } // also agents working in a subfolder
-      // Optimistic: drop from state + UI now so it feels instant; deleting node_modules
-      // (thousands of files) is slow, so run the actual git worktree removal in the background.
-      settings.worktrees = (settings.worktrees || []).filter(w => w.path !== msg.path);
-      saveState();
-      send({ type: 'settings', settings: publicSettings() });
-      if (entry.adopted) { send({ type: 'toast', text: `${path.basename(entry.path)} left the feature; folder kept` }); break; }
-      const d = msg.defer; // { pr, slug }: its branch has an open PR, so the folder and branch wait for the merge
-      if (d && Number(d.pr) > 0 && wtCleanup.prQueryArgs(d.slug, entry.branch)) {
-        settings.pendingCleanups = wtCleanup.addPending(settings.pendingCleanups, { repo: entry.repo, path: entry.path, branch: entry.branch, slug: d.slug, pr: Number(d.pr), at: Date.now() });
-        saveState();
-        send({ type: 'toast', text: `${entry.branch}: deleted when PR #${Number(d.pr)} merges` });
-        break;
-      }
-      deleteWorktreeFolder(entry, msg.deleteBranch);
+      removeWorktreeEntry(msg);
       break;
     }
     case 'worktreeStatus': { // a menu or Remove dialog opened: fresh badges for these worktrees (all when no paths)
@@ -6539,6 +6546,7 @@ function apiHost() {
     },
     agentToFeature: (id, name, dryRun) => { need(id); return (dryRun ? agentFeaturePlan(id).then(planSummary) : agentToFeature(id, name)).catch(e => { throw new ApiError(400, e.message); }); },
     featureFromWorktree: (p, name) => featureFromWorktree(p, name).catch(e => { throw new ApiError(400, e.message); }),
+    featureRemove: (x) => removeWorktreeEntry(x),
     prAutoMerge: ({ urls, on, always, merge }) => {
       if (typeof merge === 'boolean') { settings.prAutoNoMerge = !merge; saveState(); send({ type: 'settings', settings: publicSettings() }); pollPRs(); }
       if (typeof always === 'boolean') { settings.prAutoMergeAlways = always; saveState(); send({ type: 'settings', settings: publicSettings() }); }
