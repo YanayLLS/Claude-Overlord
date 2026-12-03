@@ -87,3 +87,13 @@ assert.ok(refreshScope({}).includes('user:inference'));
   assert.strictEqual(labelOf(d, 'c@x'), null);
   assert.strictEqual(labelOf(d, null), null);
 }
+
+// needsSignIn: a saved login with no credentials (reconcileLogins dropped another login's) or with another account's.
+{
+  const { needsSignIn } = require('./account-core');
+  const cred = { claudeAiOauth: { accessToken: 'T' } }, d = { accounts: [{ label: 'a@x', credentials: cred }, { label: 'b@x' }] };
+  assert.strictEqual(needsSignIn(d, d.accounts[0], 'a@x'), false);
+  assert.strictEqual(needsSignIn(d, d.accounts[0], null), false); // offline: trust what is saved
+  assert.strictEqual(needsSignIn(d, d.accounts[0], 'b@x'), true);
+  assert.strictEqual(needsSignIn(d, d.accounts[1], null), true);
+}

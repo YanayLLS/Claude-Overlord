@@ -129,4 +129,7 @@ function reconcileLogins(data, cliEmail, who) {
 // The saved login an email belongs to (by email, or by label when none is saved), or null.
 const labelOf = (data, email) => { const lc = (s) => (s || '').toLowerCase(), a = email && data.accounts.find(x => lc(x.email || x.label) === lc(email)); return a ? a.label : null; };
 
-module.exports = { labelOf, profileEmail, reconcileLogins, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };
+// A saved login that can't be switched to as it is: it holds no credentials, or another account's (who = its token's email).
+const needsSignIn = (data, acct, who) => !acct.credentials?.claudeAiOauth?.accessToken || !!(who && labelOf(data, who) !== acct.label);
+
+module.exports = { needsSignIn, labelOf, profileEmail, reconcileLogins, loginMove, validToken, refreshScope, applyRefresh, mintUsageToken, newLogin, exchangeCode, SUCCESS_URL };

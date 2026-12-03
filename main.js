@@ -4192,8 +4192,8 @@ async function switchAccount(label, auto) {
       const curLabel = curWho ? acctCore.labelOf(data, curWho) : data.activeLabel;
       const curIdx = data.accounts.findIndex(a => a.label === curLabel);
       if (curIdx >= 0 && curCreds?.claudeAiOauth?.accessToken) { data.accounts[curIdx].credentials = curCreds; data.accounts[curIdx].meta = getAccountMeta(); }
-      if (targetWho && acctCore.labelOf(data, targetWho) !== label) { // its saved login is another account: sign in again
-        flog('switch:', label, 'holds a login of', targetWho);
+      if (acctCore.needsSignIn(data, target, targetWho)) {
+        flog('switch:', label, 'needs a sign-in: holds', targetWho ? 'a login of ' + targetWho : 'no login');
         saveAccountsFile(data);
         if (!auto) signInAs(target);
         return;
@@ -4216,7 +4216,8 @@ async function switchAccount(label, auto) {
 // `claude auth login` in the browser; whichever account is signed in is saved under its own label.
 function signInAs(target) {
       send({ type: 'toast', text: `Sign in as ${target.label} in the browser` });
-      const switchLoginProc = spawn('claude', ['auth', 'login'], { shell: true, stdio: 'ignore', detached: true });
+      const hint = /^[a-z0-9_.+-]+@[a-z0-9.-]+$/i.test(target.email || '') ? ['--email', target.email] : []; // goes through a shell
+      const switchLoginProc = spawn('claude', ['auth', 'login', ...hint], { shell: true, stdio: 'ignore', detached: true });
       switchLoginProc.unref();
       let switchPrevToken = getApiKey();
       const switchCheckInterval = setInterval(() => {
@@ -4234,8 +4235,10 @@ function signInAs(target) {
               switchData.accounts[switchIdx].meta = getAccountMeta();
               switchData.accounts[switchIdx].email = who || getAccountEmail();
               delete switchData.accounts[switchIdx].usageToken;
+              const from = switchData.activeLabel;
               switchData.activeLabel = lbl;
               saveAccountsFile(switchData);
+              if (from !== lbl) { lastUsage = null; send({ type: 'usage', usage: null }); moveAgentsToLogin(); guardCreds(from, newToken); } // the switch happens here
             }
             send({ type: 'accountInfo', ...getCurrentAccountInfo() });
             fetchUsage();
@@ -4256,7 +4259,7 @@ async function maybeAutoSwitch(usage) {
   autoSwitching = true;
   try {
     const others = []; // one at a time: each read may rotate and save that login's refresh token
-    for (const a of data.accounts) if (a.label !== data.activeLabel) others.push({ label: a.label, usage: await accountUsage(a.label).catch(() => null) });
+    for (const a of data.accounts) if (a.label !== data.activeLabel && !acctCore.needsSignIn(data, a)) others.push({ label: a.label, usage: await accountUsage(a.label).catch(() => null) });
     const to = pickSwitchTarget(usage, others);
     if (!to) return;
     flog('auto-switch:', data.activeLabel, '->', to, JSON.stringify(usage));
@@ -6297,7 +6300,7 @@ function handleIpc(msg) {
       send({ type: 'accountInfo', ...getCurrentAccountInfo() });
       break;
     }
-    case 'switchAccount': switchAccount(msg.label).catch(e => flog('switch failed:', e)); break;
+    case 'switchAccount': switchAccount(msg.label).catch(e => { flog('switch failed:', e); send({ type: 'toast', text: `Switch failed: ${e.message}` }); }); break;
     case 'addAccount': {
       // Auto-save current credentials before login flow
       const curData = loadAccounts();
@@ -7469,6 +7472,7 @@ app.whenReady().then(() => {
       }
       if (a) a._resumeNudge = `Overlord switched the main login to ${t.label} as you asked. Continue the task.`;
       await switchAccount(t.label);
+      if (loadAccounts().activeLabel !== t.label) return `${t.label} has no working saved login: a browser sign-in opened for the user. The switch happens once they sign in.`;
       send({ type: 'toast', text: `${(a && a.agentName) || 'An agent'} switched the login to ${t.label}` });
       return `Switched the main login to ${t.label}. You restart on it when this turn ends and this chat resumes.`;
     },
