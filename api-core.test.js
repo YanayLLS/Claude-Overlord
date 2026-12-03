@@ -93,6 +93,14 @@ test('repo_check reports the Node a repo needs against this machine', async () =
   await assert.rejects(api.call('repo_check', {}), { status: 400 });
 });
 
+test('worktree_status passes the feature filter to the host', async () => {
+  const seen = [];
+  const api = createApi(fakeHost({ worktreeStatus: async (f) => { seen.push(f); return [{ path: 'C:/wt/a', level: 'merged' }]; } }));
+  assert.deepStrictEqual(await api.call('worktree_status', { feature: 'XR' }), [{ path: 'C:/wt/a', level: 'merged' }]);
+  await api.call('worktree_status', {});
+  assert.deepStrictEqual(seen, ['XR', null]);
+});
+
 test('PR watchlist: list, add (turns notifications on, no duplicates), remove (release repos stay)', async () => {
   let w = { enabled: false, repos: ['acme/web'], locked: ['acme/api'] };
   const api = createApi(fakeHost({ prWatch: () => w, setPrWatch: (s) => { w = { ...w, ...s }; } }));

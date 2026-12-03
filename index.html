@@ -620,6 +620,14 @@ button.wt-state.failed:hover { background:rgba(243,139,168,.16); }
 .feature-header:hover { background:rgba(137,180,250,.08); }
 .feature-icon { color:var(--blue,#89b4fa); }
 .feature-name { font-weight:700; font-size:12px; letter-spacing:.4px; color:var(--text); }
+.wt-safe { font-size:10px; font-weight:700; padding:1px 6px; border-radius:999px; flex-shrink:0; white-space:nowrap; cursor:help; font-family:'Geist Mono',monospace; }
+.wt-safe.lv-dirty { background:rgba(243,139,168,.15); color:#f38ba8; }
+.wt-safe.lv-unpushed { background:rgba(250,179,135,.15); color:#fab387; }
+.wt-safe.lv-open { background:rgba(137,180,250,.15); color:#89b4fa; }
+.wt-safe.lv-merged { background:rgba(166,227,161,.15); color:#a6e3a1; }
+.rm-rows { margin:-4px 0 14px; font-size:12px; }
+.rm-row { display:flex; align-items:center; gap:10px; padding:5px 0; border-top:1px solid var(--border); }
+.rm-row > span:first-child { flex:1; color:var(--subtext,#a6adc8); }
 .feature-summary { white-space:nowrap; font-size:10px; color:var(--subtext,#a6adc8); }
 .solo-name .feature-icon { font-size:11px; margin-right:5px; }
 /* One-repo feature card: the feature name never shrinks; the repo label, then the server host, then "Agent" give way */
@@ -1622,6 +1630,7 @@ button:focus-visible { outline-offset:0; }
   <div id="confirm-overlay" onclick="confirmResolve(false)">
     <div class="confirm-modal" onclick="event.stopPropagation()">
       <div class="confirm-title" id="confirm-msg"></div>
+      <div class="rm-rows" id="confirm-rows" style="display:none"></div>
       <label id="confirm-check" style="display:none;align-items:center;gap:8px;margin:12px 0 0;cursor:pointer"><input type="checkbox" checked><span></span></label>
       <div class="confirm-actions">
         <button onclick="confirmResolve(false)">Cancel</button>
@@ -1635,6 +1644,7 @@ button:focus-visible { outline-offset:0; }
 <script src="./key229.js"></script>
 <script src="./hotkey-core.js"></script>
 <script src="./reopen-core.js"></script>
+<script src="./wt-status.js"></script>
 <script src="./actions-core.js"></script>
 <script src="./update-core.js"></script>
 <script src="./pr-behind.js"></script>
@@ -1791,7 +1801,12 @@ function toggleGroupMenu(btn) {
   const dd = btn.nextElementSibling;
   const wasOpen = dd.classList.contains('open');
   closeGroupMenus();
-  if (!wasOpen) { dd.classList.add('open'); _openMenu = dd.dataset.menu || null; placeMenu(dd, btn, true); }
+  if (!wasOpen) {
+    dd.classList.add('open'); _openMenu = dd.dataset.menu || null; placeMenu(dd, btn, true);
+    const k = _openMenu || '';
+    const paths = k.startsWith('feature:') ? featureMembers(k.slice(8)).map(w => w.path) : worktreeAt(k) ? [k] : [];
+    if (paths.length) send({ type: 'worktreeStatus', paths });
+  }
 }
 function closeGroupMenus() { document.querySelectorAll('.group-dropdown.open').forEach(d => d.classList.remove('open')); _openMenu = null; }
 function restoreOpenMenu() {
@@ -1922,19 +1937,78 @@ function removePlan(paths) {
     send({ type: 'worktreeRemovePlan', reqId, paths });
   });
 }
+// Safe-to-delete status per worktree path (main: refreshWorktreeStatus, wt-status.js).
+const wtStat = new Map();
+const _wtStatWait = new Set();
+function onWorktreeStatus(msg) {
+  for (const [p, st] of Object.entries(msg.statuses || {})) wtStat.set(p, st);
+  _wtStatWait.forEach(cb => cb());
+  scheduleRender();
+}
+// Ask main to recheck these worktrees now; resolves once the answer lands (or after 10 s with what we have).
+function freshWtStatus(paths) {
+  send({ type: 'worktreeStatus', paths });
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(t); _wtStatWait.delete(done); resolve(); };
+    const t = setTimeout(done, 10000);
+    _wtStatWait.add(done);
+  });
+}
+function wtSafeText(st, base, long) {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  switch (st && st.level) {
+    case 'dirty': return long ? n(st.dirty, 'file lost', 'files lost') : `&#x25CF; ${st.dirty}`;
+    case 'unpushed': return long ? n(st.unpushed, 'commit lost', 'commits lost') : `&#x2191;${st.unpushed}`;
+    case 'open': return st.pr ? (long ? `waits for PR #${st.pr}` : `PR #${st.pr}`) : `${st.ahead} not in ${esc(base)}`;
+    case 'merged': return long ? '&#x2713; safe' : `&#x2713; in ${esc(base)}`;
+    default: return '';
+  }
+}
+function wtSafeTitle(st, base) {
+  switch (st && st.level) {
+    case 'dirty': return `${st.dirty} uncommitted file(s): removing loses them`;
+    case 'unpushed': return `${st.unpushed} commit(s) on no remote: removing loses them`;
+    case 'open': return `${st.ahead} commit(s) not in ${base}${st.pr ? ` · PR #${st.pr} open` : ''}`;
+    case 'merged': return `Everything is in origin/${base}: safe to remove`;
+    default: return '';
+  }
+}
+function wtSafeChip(st, base) {
+  const txt = wtSafeText(st, base);
+  return txt ? `<span class="wt-safe lv-${st.level}" title="${escAttr(wtSafeTitle(st, base))}">${txt}</span>` : '';
+}
+function featureSafeChip(name) {
+  const m = featureMembers(name);
+  const st = wtRollup(m.map(w => wtStat.get(w.path)));
+  if (st.level === 'unknown') return '';
+  const bases = [...new Set(m.map(w => w.base || 'dev'))];
+  const base = bases.length === 1 ? bases[0] : 'base';
+  const pending = m.some(w => !wtStat.has(w.path));
+  if (st.level === 'merged' && pending) return ''; // not all checked yet: no green
+  const title = m.map(w => `${pathLabel(w.repo)}: ${wtSafeTitle(wtStat.get(w.path), w.base || 'dev') || 'not checked yet'}`).join('\n');
+  return `<span class="wt-safe lv-${st.level}" title="${escAttr(title)}">${wtSafeText(st, base)}</span>`;
+}
+// Rows for the Remove dialog: each worktree and what removing it costs.
+function removeRows(list) {
+  if (!list.some(w => wtStat.get(w.path) && wtStat.get(w.path).level !== 'unknown')) return '';
+  return list.map(w => { const st = wtStat.get(w.path), base = w.base || 'dev';
+    return `<div class="rm-row"><span>${esc(pathLabel(w.repo))}</span>${st && st.level !== 'unknown' ? `<span class="wt-safe lv-${st.level}" title="${escAttr(wtSafeTitle(st, base))}">${wtSafeText(st, base, true)}</span>` : ''}</div>`; }).join('');
+}
+const losesWork = (list) => list.some(w => { const l = (wtStat.get(w.path) || {}).level; return l === 'dirty' || l === 'unpushed'; });
 function onRemovePlan(msg) { const cb = _removePlanWait.get(msg.reqId); if (cb) { _removePlanWait.delete(msg.reqId); cb(msg.plans); } }
 
 async function removeWorktree(path) {
   const w = worktreeAt(path);
   if (!w) return;
-  const plan = (await removePlan([path]))[path];
+  const [plans] = await Promise.all([removePlan([path]), freshWtStatus([path])]);
+  const plan = plans[path], rows = removeRows([w]), lose = losesWork([w]);
   if (plan) {
-    if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, 'Close')) return;
+    if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, lose ? 'Close anyway' : 'Close', '', rows)) return;
     forgetProjects([path]);
     send({ type: 'removeWorktree', path, defer: plan });
     return;
   }
-  const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, 'Remove', 'Delete branch');
+  const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, lose ? 'Remove anyway' : 'Remove', 'Delete branch', rows);
   if (!ok) return;
   forgetProjects([path]);
   send({ type: 'removeWorktree', path, deleteBranch: !!ok.checked });
@@ -1973,6 +2047,7 @@ function featureHeaderHtml(name, ask) {
     <span class="feature-icon">&#x2726;</span>
     <span class="feature-name">${esc(name)}</span>
     <span class="feature-summary">${esc(summary)}</span>
+    ${featureSafeChip(name)}
     <div class="group-menu-wrap">
       <button class="group-menu-btn" onclick="event.stopPropagation();toggleGroupMenu(this)" title="Feature actions">&#x22EE;</button>
       <div class="group-dropdown" data-menu="feature:${escAttr(name)}">${ddItems(featureMenuItems(name))}</div>
@@ -2060,9 +2135,10 @@ async function removeFeature(name) {
   const m = featureMembers(name);
   if (!m.length) return;
   // One popup: open PR → deleted when it merges; the rest go now, branches too unless unticked.
-  const plans = await removePlan(m.map(w => w.path));
+  const [plans] = await Promise.all([removePlan(m.map(w => w.path)), freshWtStatus(m.map(w => w.path))]);
   const now = m.filter(w => !plans[w.path]).length;
-  const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length ? ' Ones with an open PR wait for the merge.' : ''}`, 'Remove', now ? 'Delete branches' : '');
+  const rows = removeRows(m);
+  const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length && !rows ? ' Ones with an open PR wait for the merge.' : ''}`, losesWork(m) ? 'Remove anyway' : 'Remove', now ? 'Delete branches' : '', rows);
   if (!ok) return;
   forgetProjects(m.map(w => w.path)); // first: removeWorktree's settings echo would carry the old list and re-add them
   m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: !!ok.checked }));
@@ -2738,8 +2814,10 @@ function submitPrompt() {
 // ── In-app confirm dialog ──
 let _confirmCb = null;
 // check: optional label for a ticked-by-default checkbox; then resolves false, or { checked } on OK.
-function showConfirm(message, okLabel, check) {
+function showConfirm(message, okLabel, check, rowsHtml) {
   return new Promise((resolve) => {
+    const rows = document.getElementById('confirm-rows');
+    rows.innerHTML = rowsHtml || ''; rows.style.display = rowsHtml ? 'block' : 'none';
     const box = document.getElementById('confirm-check'), cb = box.querySelector('input');
     box.style.display = check ? 'flex' : 'none';
     cb.checked = true;
@@ -3463,6 +3541,7 @@ function render() {
       <span class="group-chevron">&#x25BC;</span>
       <div class="group-info${solo ? ' solo-info' : ''}" title="${escAttr(cwd)}">${nameHtml}<span class="group-count">${items.length}</span></div>
       ${wtStatus}
+      ${wtEntry && !solo ? wtSafeChip(wtStat.get(cwd), wtEntry.base || 'dev') : solo ? featureSafeChip(solo) : ''}
       ${wtServerBadge}
       ${serverBadges}
       <div class="group-menu-wrap">
@@ -5008,6 +5087,7 @@ function handleAgentMsg(msg) {
     case 'clipboardImageSaved': chatComposer.onImageSaved(msg); break;
     case 'repoChecks': onRepoChecks(msg.checks); break;
     case 'worktreeRemovePlan': onRemovePlan(msg); break;
+    case 'worktreeStatus': onWorktreeStatus(msg); break;
     case 'agentSteps': case 'bgTail': case 'gitDiff': case 'filePeek': case 'gitReverted': case 'cliSent': case 'sendFailed': chatUi.onMsg(msg); break;
     case 'searchResults': renderSearchResults(msg.results, msg.query); break;
     case 'timelineEvent': handleTimelineEvent(msg); break;

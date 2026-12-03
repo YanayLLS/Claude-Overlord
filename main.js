@@ -4997,20 +4997,49 @@ function deleteWorktreeFolder({ repo, path: dest, branch }, deleteBranch) {
 // Closed worktrees whose branch had an open PR (wt-cleanup.js): folder and branch go once that PR merges.
 const wtCleanup = require('./wt-cleanup');
 // { path: { pr, slug } } for each worktree whose branch has an open PR; the Remove dialog words itself from it.
+async function openPrFor(entry) {
+  if (!entry || !entry.branch) return null;
+  const info = await checkoutInfo(entry.path).catch(() => null);
+  const args = info && wtCleanup.prQueryArgs(info.repo, entry.branch);
+  if (!args) return null;
+  const res = await ghJson(args, 10000);
+  const pr = wtCleanup.openPrOf(res && res.data);
+  return pr ? { pr, slug: info.repo } : null;
+}
 async function worktreeRemovePlan(paths) {
   const plans = {};
   await Promise.all(paths.map(async (p) => {
     const entry = findWorktree(p);
-    if (!entry || entry.adopted || !entry.branch) return;
-    const info = await checkoutInfo(entry.path).catch(() => null);
-    const args = info && wtCleanup.prQueryArgs(info.repo, entry.branch);
-    if (!args) return;
-    const res = await ghJson(args, 10000);
-    const pr = wtCleanup.openPrOf(res && res.data);
-    if (pr) plans[p] = { pr, slug: info.repo };
+    if (!entry || entry.adopted) return;
+    const plan = await openPrFor(entry);
+    if (plan) plans[p] = plan;
   }));
   return plans;
 }
+// Safe-to-delete badge per worktree (wt-status.js): dirty / unpushed / open (pushed, not in base) / merged.
+const wtStatusLib = require('./wt-status');
+const wtStatuses = {}; // path -> { level, dirty, unpushed, ahead, pr? }
+let wtStatusBusy = null;
+// One worktree after another: a handful of git calls each, never a burst. paths: only these (default all).
+function refreshWorktreeStatus(paths) {
+  if (wtStatusBusy) return wtStatusBusy.then(() => refreshWorktreeStatus(paths));
+  wtStatusBusy = (async () => {
+    const want = paths && new Set(paths.map(p => String(p).toLowerCase()));
+    const list = (settings.worktrees || []).filter(w => !want || want.has(w.path.toLowerCase()));
+    const out = {};
+    for (const w of list) {
+      if (!fs.existsSync(w.path) || w.status === 'setup') continue;
+      const st = await wtStatusLib.worktreeStatus(w.path, w.base || 'dev').catch(() => ({ level: 'unknown' }));
+      if (st.level === 'open') { const plan = await openPrFor(w).catch(() => null); if (plan) st.pr = plan.pr; }
+      out[w.path] = wtStatuses[w.path] = st;
+    }
+    for (const p of Object.keys(wtStatuses)) if (!findWorktree(p)) delete wtStatuses[p];
+    send({ type: 'worktreeStatus', statuses: out });
+    return out;
+  })().finally(() => { wtStatusBusy = null; });
+  return wtStatusBusy;
+}
+const WT_STATUS_MS = 5 * 60e3;
 let cleanupBusy = false;
 async function checkPendingCleanups() {
   const list = settings.pendingCleanups || [];
@@ -5038,6 +5067,8 @@ function armCleanupTimer() {
   if (cleanupTimer) return;
   setTimeout(checkPendingCleanups, 60e3); // after the boot rush
   cleanupTimer = setInterval(checkPendingCleanups, CLEANUP_CHECK_MS);
+  setTimeout(() => refreshWorktreeStatus(), 20e3);
+  setInterval(() => refreshWorktreeStatus(), WT_STATUS_MS);
 }
 // startPoint: branch from this commit instead of base (base stays the PR target). install false: the caller installs later.
 async function doCreateWorktree({ repo, branch, base, feature, startPoint, install = true }) {
@@ -5493,6 +5524,11 @@ function handleIpc(msg) {
         break;
       }
       deleteWorktreeFolder(entry, msg.deleteBranch);
+      break;
+    }
+    case 'worktreeStatus': { // a menu or Remove dialog opened: fresh badges for these worktrees (all when no paths)
+      const paths = Array.isArray(msg.paths) ? msg.paths.filter(p => typeof p === 'string').slice(0, 50) : null;
+      refreshWorktreeStatus(paths).catch(() => {});
       break;
     }
     case 'worktreeRemovePlan': {
@@ -6496,6 +6532,11 @@ function apiHost() {
     transcript: (id) => getFullTimeline(id),
     screen: (id) => termBufText(id).replace(TERM_ESC_RE, '').replace(/\r(?!\n)/g, '\n'),
     repoCheck: (repo) => repoCheck(repo),
+    worktreeStatus: async (feature) => {
+      const list = (settings.worktrees || []).filter(w => !feature || w.feature === feature);
+      const st = await refreshWorktreeStatus(list.map(w => w.path));
+      return list.map(w => ({ path: w.path, repo: w.repo, branch: w.branch, base: w.base || 'dev', feature: w.feature || null, ...(st[w.path] || wtStatuses[w.path] || { level: 'unknown' }) }));
+    },
     agentToFeature: (id, name, dryRun) => { need(id); return (dryRun ? agentFeaturePlan(id).then(planSummary) : agentToFeature(id, name)).catch(e => { throw new ApiError(400, e.message); }); },
     featureFromWorktree: (p, name) => featureFromWorktree(p, name).catch(e => { throw new ApiError(400, e.message); }),
     prAutoMerge: ({ urls, on, always, merge }) => {
