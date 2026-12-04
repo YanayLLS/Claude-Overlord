@@ -625,6 +625,8 @@ button.wt-state.failed:hover { background:rgba(243,139,168,.16); }
 .wt-safe.lv-unpushed { background:rgba(250,179,135,.15); color:#fab387; }
 .wt-safe.lv-open { background:rgba(137,180,250,.15); color:#89b4fa; }
 .wt-safe.lv-merged { background:rgba(166,227,161,.15); color:#a6e3a1; }
+.wt-safe.act { cursor:pointer; }
+.wt-safe.act:hover { filter:brightness(1.25); outline:1px solid currentColor; }
 .rm-rows { margin:-4px 0 14px; font-size:12px; }
 .rm-row { display:flex; align-items:center; gap:10px; padding:5px 0; border-top:1px solid var(--border); }
 .rm-row > span:first-child { flex:1; color:var(--subtext,#a6adc8); }
@@ -1974,9 +1976,30 @@ function wtSafeTitle(st, base) {
     default: return '';
   }
 }
-function wtSafeChip(st, base) {
+// What clicking a badge does: work not in a PR → an agent ships it; a PR → open it; all merged → the Remove dialog.
+const wtNeedsShip = (st) => !!st && (st.level === 'dirty' || st.level === 'unpushed' || (st.level === 'open' && !st.pr));
+function wtChipAction(paths) {
+  const sts = paths.map(p => wtStat.get(p));
+  if (sts.some(wtNeedsShip)) return 'ship';
+  if (sts.some(st => st && st.prUrl)) return 'pr';
+  return sts.length && sts.every(st => st && st.level === 'merged') ? 'remove' : '';
+}
+const WT_CHIP_HINT = { ship: 'Click: an agent commits, pushes, opens the PR', pr: 'Click: open the PR', remove: 'Click: remove' };
+function wtChipClick(paths, feature) {
+  const act = wtChipAction(paths);
+  if (act === 'ship') send({ type: 'shipWorktrees', paths: paths.filter(p => wtNeedsShip(wtStat.get(p))) });
+  else if (act === 'pr') openLink(paths.map(p => wtStat.get(p)).find(st => st && st.prUrl).prUrl);
+  else if (act === 'remove') feature ? removeFeature(feature) : removeWorktree(paths[0]);
+}
+function chipHtml(st, text, title, paths, feature) {
+  const act = wtChipAction(paths);
+  const tip = act ? `${title}\n${WT_CHIP_HINT[act]}` : title;
+  const click = act ? ` onclick="event.stopPropagation();wtChipClick(${escAttr(JSON.stringify(paths))}${feature ? ',' + escAttr(JSON.stringify(feature)) : ''})"` : '';
+  return `<span class="wt-safe lv-${st.level}${act ? ' act' : ''}" title="${escAttr(tip)}"${click}>${text}</span>`;
+}
+function wtSafeChip(st, base, p) {
   const txt = wtSafeText(st, base);
-  return txt ? `<span class="wt-safe lv-${st.level}" title="${escAttr(wtSafeTitle(st, base))}">${txt}</span>` : '';
+  return txt ? chipHtml(st, txt, wtSafeTitle(st, base), [p]) : '';
 }
 function featureSafeChip(name) {
   const m = featureMembers(name);
@@ -1987,7 +2010,7 @@ function featureSafeChip(name) {
   const pending = m.some(w => !wtStat.has(w.path));
   if (st.level === 'merged' && pending) return ''; // not all checked yet: no green
   const title = m.map(w => `${pathLabel(w.repo)}: ${wtSafeTitle(wtStat.get(w.path), w.base || 'dev') || 'not checked yet'}`).join('\n');
-  return `<span class="wt-safe lv-${st.level}" title="${escAttr(title)}">${wtSafeText(st, base)}</span>`;
+  return chipHtml(st, wtSafeText(st, base), title, m.map(w => w.path), name);
 }
 // Rows for the Remove dialog: each worktree and what removing it costs.
 function removeRows(list) {
@@ -3543,7 +3566,7 @@ function render() {
       <span class="group-chevron">&#x25BC;</span>
       <div class="group-info${solo ? ' solo-info' : ''}" title="${escAttr(cwd)}">${nameHtml}<span class="group-count">${items.length}</span></div>
       ${wtStatus}
-      ${wtEntry && !solo ? wtSafeChip(wtStat.get(cwd), wtEntry.base || 'dev') : solo ? featureSafeChip(solo) : ''}
+      ${wtEntry && !solo ? wtSafeChip(wtStat.get(cwd), wtEntry.base || 'dev', cwd) : solo ? featureSafeChip(solo) : ''}
       ${wtServerBadge}
       ${serverBadges}
       <div class="group-menu-wrap">

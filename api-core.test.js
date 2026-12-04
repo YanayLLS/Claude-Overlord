@@ -101,6 +101,18 @@ test('worktree_status passes the feature filter to the host', async () => {
   assert.deepStrictEqual(seen, ['XR', null]);
 });
 
+test('worktree_ship sends the paths, or a feature\'s unmerged worktrees, to the host', async () => {
+  const shipped = [];
+  const api = createApi(fakeHost({
+    shipWorktrees: (p) => { shipped.push(p); return { agentId: 3, created: false }; },
+    worktreeStatus: async () => [{ path: 'C:/wt/a', level: 'merged' }, { path: 'C:/wt/b', level: 'dirty' }],
+  }));
+  assert.deepStrictEqual(await api.call('worktree_ship', { paths: ['C:/wt/x'] }), { agentId: 3, created: false });
+  await api.call('worktree_ship', { feature: 'XR' });
+  assert.deepStrictEqual(shipped, [['C:/wt/x'], ['C:/wt/b']]);
+  await assert.rejects(api.call('worktree_ship', {}), { status: 400 });
+});
+
 test('PR watchlist: list, add (turns notifications on, no duplicates), remove (release repos stay)', async () => {
   let w = { enabled: false, repos: ['acme/web'], locked: ['acme/api'] };
   const api = createApi(fakeHost({ prWatch: () => w, setPrWatch: (s) => { w = { ...w, ...s }; } }));

@@ -5087,7 +5087,7 @@ function refreshWorktreeStatus(paths) {
     for (const w of list) {
       if (!fs.existsSync(w.path) || w.status === 'setup') continue;
       const st = await wtStatusLib.worktreeStatus(w.path, w.base || 'dev').catch(() => ({ level: 'unknown' }));
-      if (st.level === 'open') { const plan = await openPrFor(w).catch(() => null); if (plan) st.pr = plan.pr; }
+      if (st.level === 'open') { const plan = await openPrFor(w).catch(() => null); if (plan) { st.pr = plan.pr; st.prUrl = `https://github.com/${plan.slug}/pull/${plan.pr}`; } }
       out[w.path] = wtStatuses[w.path] = st;
     }
     for (const p of Object.keys(wtStatuses)) if (!findWorktree(p)) delete wtStatuses[p];
@@ -5097,6 +5097,28 @@ function refreshWorktreeStatus(paths) {
   return wtStatusBusy;
 }
 const WT_STATUS_MS = 5 * 60e3;
+// The badge's click: an agent already in these worktrees (newest first), or a new one in the first, is asked to
+// commit, push and open a PR for each, so the worktrees can be removed. Returns { agentId, created }.
+function shipWorktrees(paths) {
+  const list = (paths || []).map(findWorktree).filter(Boolean);
+  if (!list.length) throw new Error('no such worktree');
+  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const note = (st, base) => !st ? 'not checked yet'
+    : st.level === 'dirty' ? n(st.dirty, 'uncommitted file') + (st.unpushed ? ', ' + n(st.unpushed, 'unpushed commit') : '')
+    : st.level === 'unpushed' ? n(st.unpushed, 'unpushed commit')
+    : st.level === 'open' ? (st.pr ? `PR #${st.pr} open` : `${n(st.ahead, 'commit')} not in ${base}, no PR`)
+    : st.level === 'merged' ? 'already in ' + base : 'status unknown';
+  const lines = list.map(w => `- ${path.basename(w.repo)}: ${w.path} (branch ${w.branch} -> ${w.base || 'dev'}): ${note(wtStatuses[w.path], w.base || 'dev')}`);
+  const prompt = `Get ${list.length > 1 ? 'these worktrees' : 'this worktree'} ready to close: all work committed, pushed and in a PR into its base branch.\n${lines.join('\n')}\n`
+    + 'Commit the uncommitted work (ask me first about anything that looks like it should not be kept), push, and open a PR for each branch that has none. Reply with the PR links.';
+  const pick = [...agents.values()].filter(a => !a.archived && list.some(w => holders.insideDir(a.cwd, w.path))).sort((a, b) => b.id - a.id)[0];
+  if (pick) {
+    chatDeliver(pick.id, prompt);
+    send({ type: 'focusFromNotification', id: pick.id });
+    return { agentId: pick.id, created: false };
+  }
+  return { agentId: createAgent(list[0].path, prompt), created: true };
+}
 let cleanupBusy = false;
 async function checkPendingCleanups() {
   const list = settings.pendingCleanups || [];
@@ -5569,6 +5591,12 @@ function handleIpc(msg) {
     case 'worktreeStatus': { // a menu or Remove dialog opened: fresh badges for these worktrees (all when no paths)
       const paths = Array.isArray(msg.paths) ? msg.paths.filter(p => typeof p === 'string').slice(0, 50) : null;
       refreshWorktreeStatus(paths).catch(() => {});
+      break;
+    }
+    case 'shipWorktrees': { // badge click: an agent commits, pushes and opens the PRs
+      const paths = (Array.isArray(msg.paths) ? msg.paths : []).filter(p => typeof p === 'string').slice(0, 50);
+      try { const r = shipWorktrees(paths); if (!r.created) send({ type: 'toast', text: 'Asked the agent to open the PR' }); }
+      catch (e) { send({ type: 'toast', text: e.message }); }
       break;
     }
     case 'worktreeRemovePlan': {
@@ -6585,6 +6613,7 @@ function apiHost() {
     transcript: (id) => getFullTimeline(id),
     screen: (id) => termBufText(id).replace(TERM_ESC_RE, '').replace(/\r(?!\n)/g, '\n'),
     repoCheck: (repo) => repoCheck(repo),
+    shipWorktrees: (paths) => shipWorktrees(paths),
     worktreeStatus: async (feature) => {
       const list = (settings.worktrees || []).filter(w => !feature || w.feature === feature);
       const st = await refreshWorktreeStatus(list.map(w => w.path));
