@@ -2531,6 +2531,15 @@ function setFolders(cwd, list) {
   if (list && list.length) agentFolders[cwd] = list; else delete agentFolders[cwd];
   localStorage.setItem('overlord-folders-v1', JSON.stringify(agentFolders));
 }
+// A removed feature worktree leaves its sidebar folders ("Bug fixes") behind, and they kept an empty group showing.
+// Folders of a worktree path Overlord made that no feature holds now and no agent works in go with it.
+const WORKTREE_DIR = /[\\/]\.overlord[\\/]worktrees[\\/]/i;
+const goneWorktree = (cwd) => WORKTREE_DIR.test(cwd || '') && !worktrees.some(w => String(w.path).toLowerCase() === String(cwd).toLowerCase())
+  && ![...agents.values()].some(a => !a.archived && a.cwd === cwd);
+function dropGoneWorktreeFolders() {
+  for (const cwd of Object.keys(agentFolders)) if (goneWorktree(cwd)) setFolders(cwd, null);
+  forgetProjects([...knownProjects].filter(goneWorktree));
+}
 function setCollapsed(key, on) {
   if (on) collapsedGroups.add(key); else collapsedGroups.delete(key);
   localStorage.setItem('collapsedGroups', JSON.stringify([...collapsedGroups]));
@@ -3485,6 +3494,7 @@ function render() {
     if (!groups.has(cwd)) groups.set(cwd, []);
     groups.get(cwd).push([id, a]);
   }
+  for (const cwd of [...groups.keys()]) if (goneWorktree(cwd)) groups.delete(cwd); // a removed feature: only archived agents were left
 
   // Header badges
   let permC = 0, actC = 0, waitC = 0;
@@ -5765,7 +5775,7 @@ function applySettings(s) {
     if (chatOpenKey && document.getElementById('chat-panel')) renderChatMsgs();
   }
   if (s.knownProjects) { for (const d of s.knownProjects) knownProjects.add(d); scheduleRender(); }
-  if (s.worktrees) { worktrees = s.worktrees; scheduleRender(); } // a feature's repo stays inside the feature, not in the project list
+  if (s.worktrees) { worktrees = s.worktrees; dropGoneWorktreeFolders(); scheduleRender(); } // a feature's repo stays inside the feature, not in the project list
   if (s.projects) projects = s.projects;
   if (s.lastFeatureRepos) lastFeatureRepos = s.lastFeatureRepos;
   if (s.prCollapsed) prCollapsed = new Set(s.prCollapsed);
