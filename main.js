@@ -4745,7 +4745,9 @@ function handleTermInput(id, data, shown) {
   // for a question only Enter, Esc or a number — arrow keys just move through the options.
   { const a = agents.get(id);
     const answered = a?.ptyPerm === 'ask' ? (data.includes('\r') || data === '\x1b' || /^\d$/.test(data)) : (a?.ptyPerm && !/^\x1b\[[IO]$/.test(data));
-    if (answered) { clearPtyPerm(id, a); a.permSent = false; send({ type: 'permClear', id }); } }
+    // A question the transcript holds open (askIds) ends with its tool_result: a number only ticks a pick-several box or
+    // steps to the next tab, so the agent still needs you (it read "active" while waiting on the answer).
+    if (answered) { clearPtyPerm(id, a); if (!a.askIds?.size) { a.permSent = false; send({ type: 'permClear', id }); } } }
   const t = terminals.get(id);
   if (!t) {
     // PTY not yet spawned — queue input, flushed after spawn. A key for an agent asleep (CPU saving) wakes it;

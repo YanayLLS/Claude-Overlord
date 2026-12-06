@@ -423,6 +423,18 @@ test('a menu option wrapped beside a preview keeps its whole label', () => {
   assert.deepStrictEqual(optLine({ label: 'A. Fast', desc: '' }, 'Ships today', false), { label: 'A. Fast', desc: 'Ships today' });
 });
 
+test('a pick-several question: its "Type something" row is a typing row, and "Next" under it is no description', () => {
+  const { multiFreeRow } = require('./chat-core');
+  // 2026-12-06: "5. [√] Type something" / "Next" drew as a ticked box described "Next", with nowhere to type.
+  const opts = () => [{ label: '[√] Tasks', desc: 'Their tasks.' }, { label: '[√] Type something', desc: 'Next' }, { label: 'Chat about this', desc: '', sep: true }];
+  assert.deepStrictEqual(multiFreeRow(opts())[1], { label: 'Type something', desc: '' });
+  const typed = opts(); typed[1].label = '[√] only the pilot org';
+  assert.deepStrictEqual(multiFreeRow(typed)[1], { label: 'Type something.', desc: '', typed: 'only the pilot org' });
+  assert.strictEqual(multiFreeRow(opts())[0].label, '[√] Tasks'); // the answers keep their boxes
+  const single = [{ label: 'Yes', desc: 'Next' }, { label: 'Type something.', desc: '' }, { label: 'Chat about this', desc: '', sep: true }];
+  assert.strictEqual(multiFreeRow(single)[0].desc, 'Next'); // not pick-several: untouched
+});
+
 test("Claude's input box is recognized by its mode line alone (narrow terminal, resumed session: no hint, no Try)", () => {
   const { INPUT_BOX_RE, crashLine } = require('./chat-core');
   // 2026-12-01: the resumed CLI at 48 columns drew only this footer; nothing matched, its messages sat at "Sending…".

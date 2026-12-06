@@ -550,6 +550,15 @@ function turnOutTokens(evs) {
 function runsAtOnce(text) { return /^\/(btw|model|effort|fast|config|status|cost|context|usage|help|theme|vim)(\s|$)/.test(String(text || '').trim()); }
 // A row under a menu option ("    list"): with a preview beside the menu the CLI draws labels only, so it is the label
 // wrapping; otherwise it is the description, except a wrapped "(Recommended)".
+// Pick-several: the CLI draws its typing row as a box too ("5. [√] Type something", or "[√] your text" once typed),
+// with its "Next" row under it. That row is where you type, not an answer to tick, and "Next" is no description.
+function multiFreeRow(opts) {
+  const chat = opts.findIndex(o => o.sep && /^chat about this/i.test(o.label)), t = chat > 0 && !opts[chat].bare && opts[chat - 1];
+  const m = t && /^\[.?\]\s*(.*)$/.exec(t.label); if (!m) return opts;
+  t.desc = t.desc.replace(/(^|\s)Next$/, '').trim();
+  if (/^type something\.?$/i.test(m[1])) t.label = m[1]; else { t.typed = m[1]; t.label = 'Type something.'; }
+  return opts;
+}
 function optLine(o, d, preview) {
   if (preview || (/^\(.*\)$/.test(d) && !o.desc)) o.label += ' ' + d;
   else o.desc = (o.desc ? o.desc + ' ' : '') + d;
@@ -564,4 +573,4 @@ function transcriptKind(head) {
   return turns.some(l => l.includes('"entrypoint":"sdk-')) ? 'headless' : 'chat';
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { transcriptKind, optLine, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };
+if (typeof module !== 'undefined' && module.exports) module.exports = { transcriptKind, optLine, multiFreeRow, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };
