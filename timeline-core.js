@@ -43,7 +43,7 @@ function promptEvents(ts, blocks, isSystemMessage) {
   const cut = /^(.*?) and your session was cut off, so it was resumed/.exec(txt);
   if (cut) return [{ type: 'resumed', ts, text: cut[1] }];
   // A background shell or agent finished: the CLI tells the model with a <task-notification>.
-  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(sm[1].trim(), 2000) }) }] : null; } // <summary>: the line the CLI prints
+  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(sm[1].trim(), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : null; } // <summary>: the line the CLI prints; own: an agent that stopped with its own shells still going
   if (isSystemMessage(txt)) return null;
   // Another Claude session's message ("Another Claude session sent a message: <teammate-message …>"): a note from it.
   const tm = /<teammate-message\b([^>]*)>([\s\S]*?)(?:<\/teammate-message>|$)/.exec(txt);

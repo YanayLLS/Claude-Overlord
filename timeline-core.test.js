@@ -258,3 +258,8 @@ test('a call that returned a picture says so; a small one rides along for the ro
   assert.strictEqual(big.img, 1);
   assert.strictEqual(big.imgs, undefined);
 });
+
+test('task-notification of an agent stopped with its own background work is marked own', () => {
+  const r = { type: 'user', message: { content: '<task-notification><task-id>a1</task-id><status>completed</status><summary>Agent "W" is waiting on its own background work</summary><note>This agent stopped with background work of its own still running.</note></task-notification>' } };
+  assert.strictEqual(parse(r)[0].own, true);
+});

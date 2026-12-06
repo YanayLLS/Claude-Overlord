@@ -465,3 +465,15 @@ test('a headless claude -p transcript is never taken for an agent\'s new chat', 
   assert.strictEqual(transcriptKind('{"type":"user","entrypoint":"cli","message":{}}'), 'chat');
   assert.strictEqual(transcriptKind('{"type":"attachment","entrypoint":"sdk-cli"}\n{"type":"user","entrypoint":"sdk-cli","message":{}}'), 'headless');
 });
+
+test('ownShellAgents: an agent whose last notice says it waits on its own shells counts as a shell', () => {
+  const { ownShellAgents } = require('./chat-core');
+  const evs = [
+    { type: 'bgdone', taskId: 'a1', status: 'completed', own: true },
+    { type: 'bgdone', taskId: 'a2', status: 'completed', own: true },
+    { type: 'bgdone', taskId: 'a2', status: 'completed' }, // a2 finished for good later
+    { type: 'bgdone', taskId: 'b1', status: 'completed' },
+  ];
+  assert.strictEqual(ownShellAgents(evs), 1);
+  assert.strictEqual(ownShellAgents(evs, 0), 0); // before the cut (Claude's process restarted): gone
+});
