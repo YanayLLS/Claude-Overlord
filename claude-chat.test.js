@@ -22,7 +22,8 @@ cc.show(3, 'u3b', b, 'p2');
 assert.strictEqual(cc._views.get(3).partition, 'p2'); // another account's login replaces it too
 const { jarsForOrgs, webCookies, signInWithChromeJs } = require('./claude-chat');
 new Function(signInWithChromeJs('o-1"x')); // the injected button script parses, whatever the org
-assert(signInWithChromeJs('org-9').includes('overlord-signin='));
+assert(signInWithChromeJs('org-9').includes('overlord-signin=') && signInWithChromeJs('o', 'a@b.c').includes('Sign in as a@b.c in Chrome'));
+new Function(signInWithChromeJs('o', 'x"y'));
 assert.deepStrictEqual(jarsForOrgs(['o1', 'o9'], [{ key: 'main@x', org: 'o1' }, { key: 'two', org: 'o2' }, { key: 'main@x', org: 'o1' }, { key: 'three', org: null }]), ['main@x']);
 assert.deepStrictEqual(jarsForOrgs([], [{ key: 'a', org: 'o1' }]), []);
 const wc = webCookies([

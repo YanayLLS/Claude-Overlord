@@ -85,8 +85,8 @@ function webCookies(cookies) {
 
 // The sign-in page gets a "Sign in with Chrome" button: it opens claude.ai in your browser (the window-open handler sends
 // ?overlord-signin= there), and the extension hands that login back once it is this organization's, then closes the tab.
-const signInWithChromeJs = (org) => `(()=>{if(document.getElementById('ovl-chrome'))return;const b=document.createElement('button');b.id='ovl-chrome';b.textContent='Sign in with Chrome';
+const signInWithChromeJs = (org, email) => `(()=>{if(document.getElementById('ovl-chrome'))return;const b=document.createElement('button');b.id='ovl-chrome';b.textContent='Sign in with Chrome';
 b.style.cssText='position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2147483647;padding:12px 22px;border-radius:10px;border:0;background:#d97757;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.3)';
-b.onclick=()=>{window.open('https://claude.ai/login?overlord-signin='+${JSON.stringify(encodeURIComponent(org || 'any'))});b.textContent='Waiting for Chrome…';};document.body.appendChild(b);})()`;
+b.onclick=()=>{window.open('https://claude.ai/login?overlord-signin='+${JSON.stringify(encodeURIComponent(org || 'any'))});b.textContent=${JSON.stringify(email ? 'Sign in as ' + email + ' in Chrome' : 'Waiting for Chrome…')};};document.body.appendChild(b);})()`;
 
 module.exports = { sessionUrlFrom, sessionUrlFor, createClaudeChat, partitionFor, isAuthUrl, signInWithChromeJs, EXT_ORIGIN, LOGIN_PORT, jarsForOrgs, webCookies };

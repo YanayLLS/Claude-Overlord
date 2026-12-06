@@ -7644,7 +7644,7 @@ app.whenReady().then(() => {
       v.webContents.setWindowOpenHandler(({ url }) => { if (/[?&]overlord-signin=/.test(url)) { shell.openExternal(url); return { action: 'deny' }; } // the "Sign in with Chrome" button: chrome-extension/ hands that login back
       if (isAuthUrl(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { partition } } }; if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
       v.webContents.on('did-finish-load', () => { if (!/\/login/.test(v.webContents.getURL())) return;
-        v.webContents.executeJavaScript(signInWithChromeJs(v._org)).catch(() => {});
+        v.webContents.executeJavaScript(signInWithChromeJs(v._org, v._email)).catch(() => {});
         const email = v._email; if (!email) return; // the account's address in the sign-in form
         v.webContents.executeJavaScript(`(()=>{const i=document.querySelector('input[type=email],input[name=email]');if(!i||i.value)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(email)});i.dispatchEvent(new Event('input',{bubbles:true}));})()`).catch(() => {}); });
       return v; },
