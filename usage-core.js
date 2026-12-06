@@ -212,8 +212,6 @@ function usageChartSvg(points, key, start, end, W = 280, H = 110) {
     const line = pts.map(p => `${f(x(p.t))},${f(y(p[key]))}`).join(' L');
     s += `<path d="M${f(x(pts[0].t))},${f(y(0))} L${line} L${f(x(pts[pts.length - 1].t))},${f(y(0))} Z" class="uc-area"/>`;
     s += `<path d="M${line}" class="uc-line"/>`;
-    const last = pts[pts.length - 1];
-    s += `<circle cx="${f(x(last.t))}" cy="${f(y(last[key]))}" r="4" class="uc-dot"/>`;
   }
   return s + '</svg>';
 }
