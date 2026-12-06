@@ -243,3 +243,18 @@ test('a live spinner with "thought for 1s" in its parens is not a finished turn'
   assert.strictEqual(spinnerDone('Cogitated for 3m 13s · done 10:44 PM'), true);
   assert.strictEqual(spinnerDone('Sautéed for 36s'), true);
 });
+
+test('a SendUserFile call carries its files and caption, so the chat can show its pictures', () => {
+  const [ev] = parse({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'SendUserFile', input: { files: ['D:\w\a.png', { path: 'b.jpg' }, 7], caption: 'New look' } }] } });
+  assert.deepStrictEqual(ev.args.files, ['D:\w\a.png', 'b.jpg']);
+  assert.strictEqual(ev.args.caption, 'New look');
+});
+
+test('a call that returned a picture says so; a small one rides along for the row thumbnail', () => {
+  const [ev] = parse({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' } }] }] } });
+  assert.strictEqual(ev.img, 1);
+  assert.deepStrictEqual(ev.imgs, ['data:image/jpeg;base64,AAAA']);
+  const [big] = parse({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't4', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(200000) } }] }] } });
+  assert.strictEqual(big.img, 1);
+  assert.strictEqual(big.imgs, undefined);
+});

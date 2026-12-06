@@ -289,12 +289,27 @@ body.world-mode #hdr-chat { display: none; }
 :root body :is(#conversation, #chat-shell, #chat-queue) .imgs img, :root body #chat-att img { cursor: zoom-in; transition: transform .15s var(--chat-ease); }
 :root body :is(#conversation, #chat-shell, #chat-queue) .imgs img:hover, :root body #chat-att img:hover { transform: scale(1.03); }
 :root body :is(#conversation, #chat-shell, #chat-queue) .msg.user.imgs-only { margin-top: -12px; }
+/* Pictures a call returned (a Read of a .png, a screenshot): small, at the right end of its row */
+:root body :is(#conversation, #chat-shell, #chat-queue) .tools .imgs.tthumbs { display: inline-flex; flex: none; flex-wrap: nowrap; gap: 6px; margin-left: auto; padding-left: 8px; }
+:root body :is(#conversation, #chat-shell, #chat-queue) .tools :is(summary, .sumrow):has(> .tthumbs) { width: calc(100% + 16px); }
+:root body :is(#conversation, #chat-shell, #chat-queue) .tools .imgs.tthumbs img { width: 52px; height: 28px; max-width: none; max-height: none; border-radius: 4px; object-fit: cover; background: var(--surface0); }
+/* Files an agent sent you (SendUserFile): pictures large, on the reply side */
+:root body :is(#conversation, #chat-shell, #chat-queue) .msg.sent-files .imgs { justify-content: flex-start; gap: 8px; margin-top: 8px; }
+:root body :is(#conversation, #chat-shell, #chat-queue) .msg.sent-files .imgs img { max-width: min(calc(50% - 4px), 360px); max-height: 280px; object-fit: contain; background: var(--surface0); }
+:root body :is(#conversation, #chat-shell, #chat-queue) .msg.sent-files .imgs img:only-child { max-width: 100%; max-height: 520px; }
+:root body :is(#conversation, #chat-shell, #chat-queue) .msg.sent-files .sf-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 :root body :is(#conversation, #chat-shell, #chat-queue) .msg.user.pending .imgs img { opacity: .7; }
 :root body #term-order.drop { border-color: var(--claude); box-shadow: 0 0 0 4px color-mix(in srgb, var(--claude) 18%, transparent), 0 6px 24px rgba(0,0,0,.2); }
 #chat-imgpeek { position: fixed; z-index: 9999; max-width: min(560px, 60vw); max-height: min(420px, 60vh); border-radius: 10px; border: 1px solid var(--border-hi); background: var(--surface0); box-shadow: 0 12px 36px rgba(0,0,0,.4); pointer-events: none; animation: chat-in .12s ease-out; }
 #chat-imgpeek[hidden] { display: none; }
 .chat-lightbox { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 32px; background: rgba(0,0,0,.72); cursor: zoom-out; animation: chat-in .18s ease-out; }
 .chat-lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.chat-lightbox .lb-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; border: 0; border-radius: 12px; background: rgba(0,0,0,.45); color: #fff; font: 300 40px/1 var(--ui-font); cursor: pointer; transition: background .15s, opacity .15s; }
+.chat-lightbox .lb-nav:hover:not(:disabled) { background: rgba(0,0,0,.7); }
+.chat-lightbox .lb-nav:disabled { opacity: .25; cursor: default; }
+.chat-lightbox .lb-prev { left: 12px; }
+.chat-lightbox .lb-next { right: 12px; }
+.chat-lightbox .lb-n { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 10px; background: rgba(0,0,0,.55); color: #fff; font: 500 12px/18px var(--ui-font); font-variant-numeric: tabular-nums; pointer-events: none; }
 
 /* Composer polish: the fade sits above the border instead of over it; world.css's hex clip and flex:1 are undone so the
    text is never cut and the box grows with each line (up to 240px, then it scrolls). */

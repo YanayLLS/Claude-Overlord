@@ -1,6 +1,6 @@
 // Transcript (.jsonl) lines → the events the Chat view and world mode's Conversation tab draw.
 // Pure: main.js passes its tool labeller (fmtTool) and its system-message test.
-const TL_TEXT_MAX = 20000, TL_OUT_MAX = 4000, TL_DIFF_MAX = 6000, TL_IMG_MAX = 400000, TL_VIS_MAX = 200000;
+const TL_TEXT_MAX = 20000, TL_OUT_MAX = 4000, TL_DIFF_MAX = 6000, TL_IMG_MAX = 400000, TL_VIS_MAX = 200000, TL_THUMB_MAX = 150000;
 const cap = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
 // A command's output keeps its end too: a failing test run or a build says what happened last.
 const capEnds = (t, n) => t.length > n ? t.slice(0, n * 0.4) + '\n…\n' + t.slice(-n * 0.6) : t;
@@ -22,6 +22,12 @@ function toolArgs(name, inp) {
   else if ((name === 'Agent' || name === 'Task') && typeof inp.prompt === 'string') o.prompt = cap(inp.prompt, TL_TEXT_MAX);
   // An inline visual (mcp show_visual): the chat draws its HTML, so it survives whole up to TL_VIS_MAX per variant.
   else if (/(^|__)show_visual$/.test(name || '')) { if (typeof inp.title === 'string') o.title = cap(inp.title, 200); if (typeof inp.html === 'string') o.html = cap(inp.html, TL_VIS_MAX); if (Array.isArray(inp.variants)) o.variants = inp.variants.slice(0, 12).filter(v => v && typeof v === 'object').map(v => ({ label: cap(String(v.label || ''), 60), html: cap(String(v.html || ''), TL_VIS_MAX) })); }
+  // Files an agent puts in front of you (SendUserFile): the chat shows its pictures in the thread, as the Claude app does.
+  else if (name === 'SendUserFile') {
+    const fs = (Array.isArray(inp.files) ? inp.files : [inp.file || inp.file_path || inp.path]).map(f => typeof f === 'string' ? f : f && typeof f === 'object' ? (f.path || f.file_path || '') : '').filter(Boolean);
+    o.files = fs.slice(0, 24).map(f => cap(f, 1000));
+    if (typeof inp.caption === 'string') o.caption = cap(inp.caption, 4000);
+  }
   else if (name === 'TodoWrite' && Array.isArray(inp.todos)) o.todos = inp.todos.map(t => ({ text: cap(String(t.content || ''), 300), status: t.status }));
   return o;
 }
@@ -94,6 +100,14 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
             if (b.type === 'tool_result' && b.tool_use_id) {
               const out = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.filter(x => x.type === 'text').map(x => x.text || '').join('\n') : '';
               const ev = { type: 'tool_done', ts, toolId: b.tool_use_id, text: capEnds(out, TL_OUT_MAX), err: !!b.is_error };
+              // Pictures a call returned (a Read of a .png, a screenshot): the chat shows them small on the call's row, as the
+              // Claude app does. A Read's comes from its file; a small one rides along for calls without a file (screenshots).
+              const ims = Array.isArray(b.content) ? b.content.filter(x => x && x.type === 'image' && x.source) : [];
+              if (ims.length) {
+                ev.img = ims.length;
+                const small = ims.filter(x => x.source.type === 'base64' && (x.source.data || '').length <= TL_THUMB_MAX).slice(0, 3).map(x => `data:${x.source.media_type || 'image/png'};base64,${x.source.data}`);
+                if (small.length) ev.imgs = small;
+              }
               // A background shell (started there, or moved there when it hit its timeout): its task id and output file.
               const bg = /(?:running in background with ID: |moved to the background \(ID: )(\w+)\)?\. Output is being written to: (.+?\.output)/.exec(out);
               if (bg) { ev.bgId = bg[1]; ev.bgOut = bg[2]; }

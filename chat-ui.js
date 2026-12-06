@@ -160,6 +160,17 @@
     const a = ev.args || {}, title = a.title || baseName(a.file_path) || 'Artifact', id = url.split('/').pop();
     return `<div class="art-card" data-tid="${escH(ev.toolId)}"><div class="ac-ic">${ICON.artifact}</div><div class="ac-t"><b>${escH(title)}</b>${a.description ? `<small>${escH(a.description)}</small>` : ''}<span class="ac-u">claude.ai · ${escH(id.slice(0, 8))}</span></div><div class="ac-b"><button type="button" class="primary" data-art-open="${escH(url)}">Open</button><button type="button" class="ic-only" data-art-copy="${escH(url)}" title="Copy link" aria-label="Copy link">${ICON.copy}</button></div></div>`;
   }
+  // Files an agent sent you (SendUserFile): its caption, its pictures large in the thread (a click opens them full size),
+  // any other file as a chip. A relative path is under the agent's folder.
+  const IMG_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+  const sentFiles = (ev, cwd) => ((ev.args || {}).files || []).map(f => /^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/])/.test(f) || !cwd ? f : String(cwd).replace(/[\\/]+$/, '') + (String(cwd).includes('\\') ? '\\' : '/') + f.replace(/^\.[\\/]/, ''));
+  function sentFilesHtml(ev, cwd) {
+    const a = ev.args || {}, files = sentFiles(ev, cwd); if (!files.length) return '';
+    const imgs = files.filter(f => IMG_FILE.test(f)), rest = files.filter(f => !IMG_FILE.test(f));
+    return `<div class="msg ai sent-files" data-tid="${escH(ev.toolId)}">${a.caption ? `<div class="md">${md(a.caption, cwd)}</div>` : ''}`
+      + (imgs.length ? `<div class="imgs">${imgs.map(f => `<img src="${escH(fileUrl(f))}" alt="${escH(baseName(f))}" title="${escH(f)}" loading="lazy">`).join('')}</div>` : '')
+      + (rest.length ? `<div class="md sf-files">${rest.map(f => pathChip(escH(f)) || `<code>${escH(f)}</code>`).join('')}</div>` : '') + '</div>';
+  }
   // ── Inline visuals (an agent's show_visual call, a ```html-visual block): live HTML in a sandboxed frame, variants as
   // tabs. The block's html is only the frame's chrome and never changes, so a redraw doesn't rebuild it (and reload the
   // frames); the frames are mounted after paint (drawVisuals), from visStore. Agent HTML never enters this DOM. ──
@@ -242,6 +253,9 @@
     return '<ul class="todos">' + todos.map(t => `<li class="${escH(t.status)}">${t.status === 'completed' ? ICON.check : '<span class="box"></span>'}<span>${escH(t.text)}</span></li>`).join('') + '</ul>';
   }
   // One call: icon · verb · target · (+add −del) · chevron, opening to its command/output, diff, plan or answer.
+  // Pictures a call returned, small at the right of its row (a click opens one full size): a Read's from its file.
+  const toolImgs = (ev, done) => { if (!done || !done.img || done.err) return []; const f = (ev.args || {}).file_path; return ev.name === 'Read' && f && IMG_FILE.test(f) ? [fileUrl(f)] : done.imgs || []; };
+  const tthumbs = (srcs) => srcs.length ? `<span class="imgs tthumbs">${srcs.slice(0, 3).map(s => `<img src="${escH(s)}" alt="" loading="lazy">`).join('')}</span>` : '';
   function toolRow(ev, done, cwd) {
     const c = toolCache.get(ev); if (c && c[0] === done) return c[1];
     const running = !done && !!ev.toolId, a = ev.args || {}, v = toolView(ev, running), err = !!(done && done.err);
@@ -256,8 +270,9 @@
     else if (out) body = `<pre class="out${err ? ' err' : ''}">${termHtml(out)}</pre>`;
     const cls = `trow k-${v.kind}${running ? ' running' : ''}${err && !declined ? ' err' : declined ? ' declined' : ''}${ev.type === 'subtask' ? ' sub' : ''}`;
     const head = `${declined ? ICON.ban : ICON[v.kind] || ICON.tool}<span class="verb">${declined ? 'Declined' : escH(v.verb)}</span>${v.target ? `<span class="tgt${v.mono ? ' mono' : ''}" title="${escH(v.target)}">${escH(v.target)}</span>` : ''}${stat}${running && ev.ts ? `<span class="el" data-t="${Date.parse(ev.ts)}"></span>` : ''}`;
+    const th = tthumbs(toolImgs(ev, done));
     const h = v.kind === 'agent' ? `<div class="${cls}" data-agent-tid="${escH(ev.toolId || '')}" role="button" tabindex="0" title="Show its steps"><div class="sumrow">${head}${ICON.chev}</div></div>`
-      : body ? `<details class="${cls}" data-tid="${escH(ev.toolId || '')}"><summary>${head}${ICON.chev}</summary><div class="tbody">${body}</div></details>` : `<div class="${cls}"><div class="sumrow">${head}</div></div>`;
+      : body ? `<details class="${cls}" data-tid="${escH(ev.toolId || '')}"><summary>${head}${ICON.chev}${th}</summary><div class="tbody">${body}</div></details>` : `<div class="${cls}"><div class="sumrow">${head}${th}</div></div>`;
     toolCache.set(ev, [done, h]);
     return h;
   }
@@ -271,7 +286,7 @@
     // While a call runs the line names it ("Running npm test"), with a dot; once all are done, the summary.
     const live = [...tools].reverse().find(ev => ev.toolId && !doneBy.get(ev.toolId)), lv = live && toolView(live, true);
     const label = lv ? `${escH(lv.verb)}${lv.target ? ` <span class="mono">${escH(lv.target)}</span>` : ''}` : escH(groupSummary(tools));
-    return done(`<div class="tools"><details class="tgroup${live ? ' running' : ''}" data-tid="g:${escH(tools[0].toolId || '')}"><summary>${live ? '<span class="dot"></span>' : ''}<span class="gl">${label}</span>${errs ? `<span class="errs">${errs} failed</span>` : ''}${ICON.chev}</summary><div class="tlist">${rows.join('')}</div></details></div>`);
+    return done(`<div class="tools"><details class="tgroup${live ? ' running' : ''}" data-tid="g:${escH(tools[0].toolId || '')}"><summary>${live ? '<span class="dot"></span>' : ''}<span class="gl">${label}</span>${errs ? `<span class="errs">${errs} failed</span>` : ''}${ICON.chev}${tthumbs(tools.flatMap(ev => toolImgs(ev, doneBy.get(ev.toolId))))}</summary><div class="tlist">${rows.join('')}</div></details></div>`);
   }
 
   function msgHtml(ev, i, cwd) {
@@ -384,7 +399,20 @@
   const KEEP_TURNS = 10;
   const foldAt = new Map(); let holdFold = null; // id → first event shown last paint; the agent being read scrolled up
   const expanded = new Set(); // agent ids whose earlier turns are open
+  // Every picture in the chat, in thread order (folded earlier turns too): the lightbox's ← / → step through them.
+  let gallery = [];
+  function galleryOf(evs, doneBy, cwd) {
+    const g = [];
+    for (const ev of evs) {
+      if (ev.type === 'prompt') g.push(...promptSrcs(ev));
+      else if (ev.type === 'images') g.push(...(ev.paths || []).map(fileUrl));
+      else if (ev.type === 'tool' && ev.name === 'SendUserFile') { const d = doneBy.get(ev.toolId); if (d && !d.err) g.push(...sentFiles(ev, cwd).filter(f => IMG_FILE.test(f)).map(fileUrl)); }
+      else if (ev.type === 'tool') g.push(...toolImgs(ev, doneBy.get(ev.toolId)));
+    }
+    return g;
+  }
   function blocks(evs, doneBy, cwd, id) {
+    if (id === selectedId) gallery = galleryOf(evs, doneBy, cwd);
     const out = []; let run = [], textAt = -1, turn = null, open = false, lastPrompt = null, lastPromptAt = -1;
     // The CLI writes one record per block of a reply, each with the whole reply's usage: count each reply once.
     const seenU = new Set(), once = (e) => e.u && !(e.u.id && (seenU.has(e.u.id) || !seenU.add(e.u.id)));
@@ -433,6 +461,8 @@
       if (t === 'tool' && ev.name === 'Artifact' && !((ev.args || {}).action || 'publish').match(/^(quickstart|read|list|delete|pin|unpin)$/) && doneBy.get(ev.toolId) && doneBy.get(ev.toolId).artifactUrl) { flush(); out.push(artifactCard(ev, doneBy.get(ev.toolId).artifactUrl)); open = true; return; }
       // An inline visual (show_visual) is drawn in the thread, not folded into a run of calls.
       if (t === 'tool' && isVisualTool(ev.name)) { const vh = visualHtml(ev); if (vh) { flush(); out.push(vh); open = true; return; } }
+      // Files sent to you (SendUserFile): once delivered, shown in the thread like a reply. A failed send stays a row.
+      if (t === 'tool' && ev.name === 'SendUserFile' && doneBy.get(ev.toolId) && !doneBy.get(ev.toolId).err) { const sh = sentFilesHtml(ev, cwd); if (sh) { flush(); out.push(sh); open = true; return; } }
       if (t === 'tool' || t === 'subtask') { run.push(ev); open = true; return; }
       if (t === 'bgdone' && ev.text) { if (turn) close(); flush(); out.push(msgHtml({ type: 'note', text: ev.text }, i, cwd)); return; } // the CLI's "Background command "x" completed" line; it opens a turn, after the last one's footer
       if (t === 'tool_done' || t === 'mode' || t === 'bgdone' || t === 'queue') return;
@@ -1746,7 +1776,7 @@
     const tag = e.target.closest('.imgtag[data-src]'); // an [Image #N] chip opens the image it names
     if (tag) { lightbox(tag.dataset.src); return; }
     const img = e.target.closest('.imgs img'); // a thumbnail opens full size
-    if (img) { lightbox(img.src); return; }
+    if (img) { if (img.closest('summary')) e.preventDefault(); lightbox(img.src); return; } // on a row's line: opens it, doesn't fold the row
     const ar = e.target.closest('button[data-autoretry]'); // "Retry at 3:00 PM": arm it; again: undo
     if (ar) { const key = selectedId + ':' + ar.dataset.autoretry; autoRetry.has(key) ? autoRetry.delete(key) : autoRetry.add(key); rerender(); return; }
     if (e.target.closest('[data-qnow]')) { api.send({ type: 'termInput', id: selectedId, data: '' }); return; } // Send now: the CLI's Ctrl+X Ctrl+S, it interrupts and sends everything queued
@@ -1826,13 +1856,31 @@
   }
 
   // An image full size over the app; a click or Esc closes it.
-  function lightbox(src) {
-    const d = document.createElement('div'); d.className = 'chat-lightbox'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-label', 'Image'); d.innerHTML = `<img src="${escH(src)}" alt="">`;
+  // Full size; ← / → (and ↑ / ↓) go to the chat's previous / next picture. A picture the gallery doesn't hold (one named
+  // in a reply's text, a box attachment) steps through the ones on screen.
+  function lightbox(src, scope) {
+    const norm = (s) => { try { return decodeURI(s); } catch { return s; } };
+    let list = gallery, k = list.findIndex(s => s === src || norm(s) === norm(src));
+    if (k < 0) { list = [...new Set([...(scope || document).querySelectorAll(scope ? 'img' : IMG_SEL)].map(imgSrc))]; k = Math.max(0, list.indexOf(src)); if (!list.length) list = [src]; }
+    const d = document.createElement('div'); d.className = 'chat-lightbox'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-label', 'Image');
+    d.innerHTML = `<img alt="">${list.length > 1 ? `<button type="button" class="lb-nav lb-prev" aria-label="Previous image" title="Previous (←)">‹</button><button type="button" class="lb-nav lb-next" aria-label="Next image" title="Next (→)">›</button><span class="lb-n"></span>` : ''}`;
+    const img = d.querySelector('img'), n = d.querySelector('.lb-n');
+    const show = (j) => {
+      k = Math.max(0, Math.min(list.length - 1, j)); img.src = list[k];
+      if (n) { n.textContent = `${k + 1} / ${list.length}`; d.querySelector('.lb-prev').disabled = k === 0; d.querySelector('.lb-next').disabled = k === list.length - 1; }
+      for (const x of [list[k - 1], list[k + 1]]) if (x) new Image().src = x; // the next step is already loaded
+    };
     const close = () => { d.remove(); document.removeEventListener('keydown', key, true); };
-    const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } };
-    d.onclick = close; document.addEventListener('keydown', key, true); document.body.appendChild(d);
+    const key = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
+      else if (/^Arrow(Left|Up)$/.test(e.key)) { e.stopPropagation(); e.preventDefault(); show(k - 1); }
+      else if (/^Arrow(Right|Down)$/.test(e.key)) { e.stopPropagation(); e.preventDefault(); show(k + 1); }
+      else if (e.key === 'Home' || e.key === 'End') { e.stopPropagation(); e.preventDefault(); show(e.key === 'Home' ? 0 : list.length - 1); }
+    };
+    d.onclick = (e) => { const b = e.target.closest('.lb-nav'); if (b) { if (!b.disabled) show(k + (b.classList.contains('lb-next') ? 1 : -1)); return; } close(); };
+    show(k); document.addEventListener('keydown', key, true); document.body.appendChild(d);
   }
-  document.getElementById('chat-att').addEventListener('click', (e) => { const i = e.target.closest('img'); if (i) lightbox(i.src); });
+  document.getElementById('chat-att').addEventListener('click', (e) => { const i = e.target.closest('img'); if (i) lightbox(i.src, document.getElementById('chat-att')); });
 
   // Resting on an image (thumbnail, [Image #N] chip, image path chip, a box attachment) shows it big above it, like
   // the terminal's image tags; a click still opens it full size.
