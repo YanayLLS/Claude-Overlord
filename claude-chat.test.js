@@ -20,7 +20,9 @@ cc.show(3, 'u3b', b);
 assert.strictEqual(cc._views.get(3).url, 'u3b'); // a new remote session replaces the view
 cc.show(3, 'u3b', b, 'p2');
 assert.strictEqual(cc._views.get(3).partition, 'p2'); // another account's login replaces it too
-const { jarsForOrgs, webCookies } = require('./claude-chat');
+const { jarsForOrgs, webCookies, signInWithChromeJs } = require('./claude-chat');
+new Function(signInWithChromeJs('o-1"x')); // the injected button script parses, whatever the org
+assert(signInWithChromeJs('org-9').includes('overlord-signin='));
 assert.deepStrictEqual(jarsForOrgs(['o1', 'o9'], [{ key: 'main@x', org: 'o1' }, { key: 'two', org: 'o2' }, { key: 'main@x', org: 'o1' }, { key: 'three', org: null }]), ['main@x']);
 assert.deepStrictEqual(jarsForOrgs([], [{ key: 'a', org: 'o1' }]), []);
 const wc = webCookies([

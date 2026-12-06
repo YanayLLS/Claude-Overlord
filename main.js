@@ -40,7 +40,7 @@ let localApi = null, localApiServer = null; // the local API (Settings → Local
 const { writeAgentConfig, settingsFlags, removeAgentConfig, askFile } = require('./mcp/agent-config');
 const { spareFits } = require('./spare-core');
 const { createPreviewController } = require('./preview-pane');
-const { sessionUrlFor, createClaudeChat, partitionFor: claudeWebPartition, isAuthUrl, EXT_ORIGIN, LOGIN_PORT, jarsForOrgs, webCookies } = require('./claude-chat');
+const { sessionUrlFor, createClaudeChat, partitionFor: claudeWebPartition, isAuthUrl, signInWithChromeJs, EXT_ORIGIN, LOGIN_PORT, jarsForOrgs, webCookies } = require('./claude-chat');
 let claudeChat = null;
 const { createPtyClient, pipePathFor, hostLauncher } = require('./pty-client');
 const { createTermPane, termPaneKeys } = require('./term-pane');
@@ -5709,7 +5709,10 @@ function handleIpc(msg) {
       const z = mainWindow.webContents.getZoomFactor();
       const acct = a.account || getAccountEmail();
       claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) }, claudeWebPartition(acct));
-      const vw = claudeChat._views.get(msg.id); if (vw) vw.view._email = /@/.test(acct || '') ? acct : (findAccount(loadAccounts(), acct) || {}).email || null;
+      const vw = claudeChat._views.get(msg.id);
+      if (vw) { const saved = /@/.test(acct || '') ? null : findAccount(loadAccounts(), acct); vw.view._email = saved ? saved.email || null : acct;
+        let creds = saved && saved.credentials; if (!saved) try { creds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
+        vw.view._org = creds?.claudeAiOauth?.organizationUuid || ''; } // the Chrome login must be this organization's
       send({ type: 'claudeChat', id: msg.id, ok: true, url });
       break;
     }
@@ -7636,8 +7639,11 @@ app.whenReady().then(() => {
   claudeChat = createClaudeChat({
     makeView: (partition) => { const ua = (app.userAgentFallback || '').replace(/\s+(Electron|overlord)\/\S+/gi, ''); const v = new WebContentsView({ webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true } });
       v.webContents.setUserAgent(ua);
-      v.webContents.setWindowOpenHandler(({ url }) => { if (isAuthUrl(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { partition } } }; if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-      v.webContents.on('did-finish-load', () => { const email = v._email; if (!email || !/\/login/.test(v.webContents.getURL())) return; // the account's address in the sign-in form
+      v.webContents.setWindowOpenHandler(({ url }) => { if (/[?&]overlord-signin=/.test(url)) { shell.openExternal(url); return { action: 'deny' }; } // the "Sign in with Chrome" button: chrome-extension/ hands that login back
+      if (isAuthUrl(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { partition } } }; if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+      v.webContents.on('did-finish-load', () => { if (!/\/login/.test(v.webContents.getURL())) return;
+        v.webContents.executeJavaScript(signInWithChromeJs(v._org)).catch(() => {});
+        const email = v._email; if (!email) return; // the account's address in the sign-in form
         v.webContents.executeJavaScript(`(()=>{const i=document.querySelector('input[type=email],input[name=email]');if(!i||i.value)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(email)});i.dispatchEvent(new Event('input',{bubbles:true}));})()`).catch(() => {}); });
       return v; },
     attach: (v) => mainWindow.contentView.addChildView(v), detach: (v) => mainWindow.contentView.removeChildView(v),

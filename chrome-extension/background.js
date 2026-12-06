@@ -3,6 +3,15 @@
 // Overlord's side: claudeLoginServer in main.js, claude-chat.js (jarsForOrgs, webCookies).
 const OVERLORD = 'http://127.0.0.1:47613/claude-login';
 
+// Tabs opened by Overlord's "Sign in with Chrome" button (claude.ai/login?overlord-signin=<org>): closed once their login reached
+// Overlord. A tab waiting on another organization's login stays open for you to switch accounts.
+const waiting = new Map(); // tabId -> org ('any': whichever)
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  const m = info.url && /^https:\/\/claude\.ai\/.*[?&]overlord-signin=([^&#]+)/.exec(info.url);
+  if (m) { waiting.set(tabId, decodeURIComponent(m[1])); soon(); }
+});
+chrome.tabs.onRemoved.addListener((tabId) => waiting.delete(tabId));
+
 async function push() {
   const cookies = await chrome.cookies.getAll({ domain: 'claude.ai' });
   if (!cookies.some((c) => c.name === 'sessionKey')) return; // signed out in Chrome
@@ -11,7 +20,10 @@ async function push() {
   try { const r = await fetch('https://claude.ai/api/organizations', { credentials: 'include' }); if (r.ok) orgs = (await r.json()).map((o) => o.uuid).filter(Boolean); } catch {}
   const last = cookies.find((c) => c.name === 'lastActiveOrg');
   if (last && !orgs.includes(last.value)) orgs.push(last.value);
-  try { await fetch(OVERLORD, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cookies, orgs }) }); } catch {} // Overlord not running: the next alarm retries
+  try {
+    const r = await fetch(OVERLORD, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cookies, orgs }) });
+    if (r.ok) for (const [tabId, org] of waiting) if (org === 'any' || orgs.includes(org)) { waiting.delete(tabId); chrome.tabs.remove(tabId).catch(() => {}); }
+  } catch {} // Overlord not running: the next alarm retries
 }
 
 let timer = null;
