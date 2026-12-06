@@ -263,3 +263,8 @@ test('task-notification of an agent stopped with its own background work is mark
   const r = { type: 'user', message: { content: '<task-notification><task-id>a1</task-id><status>completed</status><summary>Agent "W" is waiting on its own background work</summary><note>This agent stopped with background work of its own still running.</note></task-notification>' } };
   assert.strictEqual(parse(r)[0].own, true);
 });
+
+test('a Monitor event notice shows the event line, then the watch name, like the CLI', () => {
+  const r = { type: 'user', message: { content: '<task-notification>\n<task-id>m9</task-id>\n<summary>Monitor event: "suite (rerun)"</summary>\n<event>ok   pause        speed 100  black 704 ms</event>\nIf this event is something the user would act on now, send a PushNotification.\n</task-notification>' } };
+  assert.deepStrictEqual(parse(r), [{ type: 'bgdone', ts: null, taskId: 'm9', status: '', text: 'Monitor event: ok pause speed 100 black 704 ms · suite (rerun)' }]);
+});

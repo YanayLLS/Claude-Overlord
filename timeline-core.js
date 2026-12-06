@@ -7,6 +7,12 @@ const capEnds = (t, n) => t.length > n ? t.slice(0, n * 0.4) + '\n…\n' + t.sli
 
 // What the Chat view shows for a call besides fmtTool's label: its target, a command, an edit's before/after.
 const ARG_KEYS = ['file_path', 'notebook_path', 'command', 'description', 'pattern', 'path', 'glob', 'url', 'query', 'subagent_type', 'skill'];
+// A Monitor event's notice: the CLI prints the event's line itself, then the watch's name ("Monitor event: ok … · name"),
+// not the bare summary 'Monitor event: "name"'.
+function bgNoteText(summary, event) {
+  const ev = (event || '').replace(/\s+/g, ' ').trim(), m = /^Monitor event: "([\s\S]*)"$/.exec(summary);
+  return ev && m ? `Monitor event: ${ev} · ${m[1]}` : summary;
+}
 function toolArgs(name, inp) {
   const o = {};
   for (const k of ARG_KEYS) if (typeof inp[k] === 'string') o[k] = cap(inp[k], 2000);
@@ -43,7 +49,7 @@ function promptEvents(ts, blocks, isSystemMessage) {
   const cut = /^(.*?) and your session was cut off, so it was resumed/.exec(txt);
   if (cut) return [{ type: 'resumed', ts, text: cut[1] }];
   // A background shell or agent finished: the CLI tells the model with a <task-notification>.
-  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(sm[1].trim(), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : null; } // <summary>: the line the CLI prints; own: an agent that stopped with its own shells still going
+  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt), evt = /<event>([\s\S]*?)<\/event>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(bgNoteText(sm[1].trim(), evt && evt[1]), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : null; } // <summary>: the line the CLI prints; own: an agent that stopped with its own shells still going
   if (isSystemMessage(txt)) return null;
   // Another Claude session's message ("Another Claude session sent a message: <teammate-message …>"): a note from it.
   const tm = /<teammate-message\b([^>]*)>([\s\S]*?)(?:<\/teammate-message>|$)/.exec(txt);
