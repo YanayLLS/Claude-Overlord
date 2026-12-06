@@ -25,6 +25,8 @@ function harness(opts = {}) {
       webContents: {
         url: 'about:blank',
         reloads: 0,
+        muted: false,
+        setAudioMuted(m) { this.muted = m; },
         on: (evt, fn) => { handlers[evt] = fn; },
         once: (evt, fn) => { onceHandlers[evt] = fn; },
         close() { view.destroyed = true; },
@@ -132,6 +134,18 @@ test('showing one agent parks the one shown before it', () => {
   registry.show(2, { x: 300, y: 80, width: 400, height: 300 });
   assert.ok(!overWindow(made[0].bounds));
   assert.ok(overWindow(made[1].bounds));
+});
+
+test('only the view on screen is heard: hidden ones are muted', () => {
+  const { registry, made } = harness();
+  registry.ensure(1);
+  assert.strictEqual(made[0].webContents.muted, true, 'a page opened behind a hidden pane makes no sound');
+  registry.show(1, { x: 0, y: 0, width: 100, height: 100 });
+  assert.strictEqual(made[0].webContents.muted, false);
+  registry.show(2, { x: 0, y: 0, width: 100, height: 100 });
+  assert.deepStrictEqual(made.map((v) => v.webContents.muted), [true, false]);
+  registry.hideAll();
+  assert.deepStrictEqual(made.map((v) => v.webContents.muted), [true, true]);
 });
 
 test('partitionFor is injectable, so partitions can be keyed off a stable id', () => {

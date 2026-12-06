@@ -539,7 +539,7 @@ function compactRun(evs, i) {
 function turnOutTokens(evs) {
   const seen = new Set(); let o = 0;
   for (let k = evs.length - 1; k >= 0; k--) {
-    const e = evs[k]; if (e.type === 'prompt' || e.type === 'bgdone') break;
+    const e = evs[k]; if ((e.type === 'prompt' || e.type === 'bgdone') && !e.mid) break; // mid: delivered while it worked, the same turn
     if (e.u && !(e.u.id && seen.has(e.u.id))) { if (e.u.id) seen.add(e.u.id); o += e.u.o || 0; }
   }
   return o;

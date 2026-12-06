@@ -165,7 +165,7 @@ const { durationStats, runningWorkflows, checksEta, checkSummary } = require('./
 const prGate = require('./pr-gate');
 const { sessionSwitchKind } = require('./resume-core');
 const { interruptedBy } = require('./interrupt-core');
-const { promptKey, recordHasPrompt, linesHavePrompt } = require('./follow-core');
+const { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile } = require('./follow-core');
 const { applyBgRecord, busyBgCount } = require('./bg-core');
 const { unsettledJobFor } = require('./daemon-jobs');
 const { applyAskRecord, liveTurnIn, dialogAtEnd } = require('./ask-core');
@@ -804,8 +804,9 @@ function sendFullState() {
   fetchUsage();
 }
 
+const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 function claudeDir(projectPath) {
-  return path.join(os.homedir(), '.claude', 'projects', projectPath.replace(/[^a-zA-Z0-9]/g, '-'));
+  return path.join(PROJECTS_DIR, projectPath.replace(/[^a-zA-Z0-9]/g, '-'));
 }
 
 // All process cleanup is async — sync wmic/taskkill calls used to block the main
@@ -1672,7 +1673,8 @@ function restoreAgents(state) {
   for (const entry of saved) {
     const { cwd, sessionId, lastPrompt, lastText, title, customName, createdAt } = entry;
     if (!cwd || !sessionId) continue; // skip corrupted entries
-    const jsonlFile = path.join(claudeDir(cwd), `${sessionId}.jsonl`);
+    const ownFile = path.join(claudeDir(cwd), `${sessionId}.jsonl`);
+    const jsonlFile = findSessionFile(PROJECTS_DIR, ownFile) || ownFile; // in a worktree it entered: without it the agent would start a blank session
     const id = nextId++;
     if (entry.termSize && entry.termSize.cols > 0) lastTermSize.set(id, entry.termSize); // spawn at the size this terminal had last time
 
@@ -1701,7 +1703,7 @@ function restoreAgents(state) {
     restoredNames.add(agent.agentName);
     agentEntries.push({ id, entry });
     // Register JSONL immediately (Phase 1) to prevent scanForNewJsonlFiles from reassigning stale files
-    registerKnownJsonl(claudeDir(cwd), jsonlFile);
+    registerKnownJsonl(path.dirname(jsonlFile), jsonlFile);
     console.log(`[Overlord] Restored agent ${id}: session=${sessionId} cwd=${cwd}`);
   }
 
@@ -1855,7 +1857,7 @@ function restoreAgents(state) {
       // Set fileOffset from actual file size for live watching
       try { agent.fileOffset = fs.statSync(agent.jsonlFile).size; } catch {}
 
-      registerKnownJsonl(claudeDir(agent.cwd), agent.jsonlFile);
+      registerKnownJsonl(path.dirname(agent.jsonlFile), agent.jsonlFile);
       if (fs.existsSync(agent.jsonlFile) && !watchers.has(id) && !polls.has(id)) startWatch(id);
 
       // Pre-warm terminals in the background (staggered — concurrent `claude`
@@ -2418,8 +2420,23 @@ function startWatch(id) {
   readLines(id);
 }
 
+// The agent entered or left a worktree mid-chat: the CLI moved its transcript (same session, same content) to that
+// folder's project dir. Read on from where we were; without this the chat went blank and its status froze.
+function followMovedTranscript(id) {
+  const a = agents.get(id); if (!a || a._moving || fs.existsSync(a.jsonlFile)) return false;
+  const to = findSessionFile(PROJECTS_DIR, a.jsonlFile); if (!to) return false;
+  console.log(`[Overlord] agent ${id}'s transcript moved to ${to}`);
+  try { fs.unwatchFile(a.jsonlFile); } catch {}
+  a.jsonlFile = to;
+  registerKnownJsonl(path.dirname(to), to);
+  if (id === timelineAgentId) send({ type: 'timelineData', id, events: getFullTimeline(id) }); // opened while the file was away: it got an empty chat
+  startWatch(id);
+  return true;
+}
+
 function readLines(id) {
   const a = agents.get(id); if (!a) return;
+  if (followMovedTranscript(id)) return; // startWatch read it
   try {
     const st = fs.statSync(a.jsonlFile);
     if (st.size < a.fileOffset) { a.fileOffset = 0; a.lineBuffer = ''; } // file truncated/replaced
@@ -2670,7 +2687,7 @@ function scanForNewJsonlFiles() {
   // Group agents by projectDir
   const byDir = new Map(); // projectDir -> [agentId, ...]
   for (const [id, a] of agents) {
-    const dir = claudeDir(a.cwd);
+    const dir = path.dirname(a.jsonlFile); // not its cwd's: in a worktree it entered, a /clear writes there
     let arr = byDir.get(dir); if (!arr) { arr = []; byDir.set(dir, arr); }
     arr.push(id);
   }
@@ -2682,6 +2699,7 @@ function scanForNewJsonlFiles() {
     for (const file of files) {
       if (known.has(file)) continue;
       known.add(file);
+      if ([...agents.values()].some(a => a.sessionId === path.basename(file, '.jsonl'))) continue; // an agent's own session, moved here by EnterWorktree
       // New JSONL found — find which agent ran /clear
       // A headless `claude -p` (the release advisor, a script) writes here too: following it froze the agent's
       // chat on that one-shot answer while its real session went on. Never an agent's new chat.

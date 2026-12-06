@@ -118,7 +118,9 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
     if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && r.attachment.origin?.kind !== 'agent') { // what the agent queues for itself isn't yours
       let p = r.attachment.prompt; if (p && !Array.isArray(p) && typeof p === 'object') p = p.content ?? p.text ?? '';
       const blocks = typeof p === 'string' ? [{ type: 'text', text: p }] : Array.isArray(p) ? p.map(b => typeof b === 'string' ? { type: 'text', text: b } : b).filter(b => b && typeof b === 'object') : [];
-      return blocks.length ? promptEvents(ts, blocks, isSystemMessage) : null;
+      const evs = blocks.length ? promptEvents(ts, blocks, isSystemMessage) : null;
+      if (evs) for (const e of evs) e.mid = true; // it joins the running turn, it doesn't start one
+      return evs;
     }
     // A message typed while the agent works waits in the CLI's queue (shown under the transcript) until it's delivered:
     // enqueue adds it, dequeue takes the oldest, remove takes it by its text. System notes queue too (kept, marked, so

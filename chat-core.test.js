@@ -403,6 +403,9 @@ test('the working line counts tokens written this turn off the transcript, each 
   ];
   assert.strictEqual(turnOutTokens(evs), 3800);
   assert.strictEqual(turnOutTokens([...evs, { type: 'bgdone', taskId: 'x' }, { type: 'text', u: { id: 'm3', o: 50 } }]), 50); // a wake-up starts a turn
+  assert.strictEqual(turnOutTokens([...evs, { type: 'prompt', text: 'also', mid: true }, { type: 'text', u: { id: 'm3', o: 50 } }]), 3850); // delivered while it worked: same turn
+  const q = require('./timeline-core').parseLineForTimeline(JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'also', origin: { kind: 'human' } } }), () => '', () => false);
+  assert.strictEqual(q[0].mid, true);
   assert.strictEqual(turnOutTokens([]), 0);
 });
 
