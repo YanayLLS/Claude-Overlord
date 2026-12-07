@@ -3080,7 +3080,25 @@ function runAsItems(a, id) {
   const cur = a.account || info.activeLabel;
   return accts.filter(x => x.label !== cur).map(x => ({ label: 'Run as ' + (x.email || x.label) + (x.label === info.activeLabel ? ' (main)' : ''), action: () => api.send({ type: 'setAgentAccount', id, label: x.label }) }));
 }
-function termAgentLabel(a) { return [a.agentName ? '@' + a.agentName : '', a.account ? 'as ' + a.account : ''].filter(Boolean).join(' · '); }
+// The Claude login an agent runs on: cur = what its CLI was started on (main.js setRunAs), or where it starts next when
+// none runs; next = where an idle restart moves it (pinned with Run as / account_use, or the main login switched).
+function acctEmail(label) {
+  const i = _accountInfo || {}, x = label && (i.accounts || []).find(y => y.label === label);
+  return (x && x.email) || ((!label || label === i.activeLabel) && i.email) || label || null;
+}
+function agentLogin(a) {
+  const i = _accountInfo || {};
+  if (!a || !i.hasCredentials && !a.account && !a.runAs) return null;
+  const want = a.account || i.activeLabel || null, now = a.runAs;
+  const cur = acctEmail(now ? now.label : want), next = now && (now.label || null) !== want ? acctEmail(want) : null;
+  return { cur, next: next !== cur ? next : null };
+}
+function refreshAgentLogin(id) {
+  const a = agents.get(id);
+  if (id === selectedId && a) document.getElementById('term-agent-name').textContent = termAgentLabel(a);
+  if (window.chatUi && chatUi.rerender) chatUi.rerender();
+}
+function termAgentLabel(a) { const lg = agentLogin(a); return [a.agentName ? '@' + a.agentName : '', lg && lg.cur ? lg.cur + (lg.next ? ' → ' + lg.next : '') : ''].filter(Boolean).join(' · '); }
 function showAgentMenu(e, id) {
   const a = agents.get(id);
   const folders = (a && agentFolders[a.cwd]) || [], cur = a && folderOf(folders, folderKey(a));
@@ -4875,7 +4893,7 @@ function handleAgentMsg(msg) {
       if (isNew && pendingPrefill && pendingPrefill.cwd === msg.cwd && Date.now() - pendingPrefill.at < 20000) { chatComposer.setDraft(msg.id, pendingPrefill.text); pendingPrefill = null; }
       if (msg.procAt) queueMicrotask(() => { const a = agents.get(msg.id); if (a) a.procAt = msg.procAt; });
       if (Array.isArray(msg.chatHides) && msg.chatHides.length) queueMicrotask(() => { const a = agents.get(msg.id); if (a) a.chatHides = msg.chatHides; }); // what edits and take-backs hid
-      if (isNew) agents.set(msg.id, { cwd: msg.cwd, status: 'idle', tools: new Map(), subTools: new Map(), prompt: '', prompts: [], promptNavIdx: -1, preview: '', spinnerText: '', stats: null, title: msg.title || '', customName: msg.customName || false, sessionId: msg.sessionId, createdAt: msg.createdAt || Date.now(), activeAt: null, servers: new Map(), compacting: false, agentName: msg.agentName || '', archived: msg.archived || false, archivedAt: msg.archivedAt || null, account: msg.account || null });
+      if (isNew) agents.set(msg.id, { cwd: msg.cwd, status: 'idle', tools: new Map(), subTools: new Map(), prompt: '', prompts: [], promptNavIdx: -1, preview: '', spinnerText: '', stats: null, title: msg.title || '', customName: msg.customName || false, sessionId: msg.sessionId, createdAt: msg.createdAt || Date.now(), activeAt: null, servers: new Map(), compacting: false, agentName: msg.agentName || '', archived: msg.archived || false, archivedAt: msg.archivedAt || null, account: msg.account || null, runAs: msg.runAs || null });
       if (msg.cwd) addKnownProject(msg.cwd);
       // An agent born from a quest's Attack on a building: the ticket is its from the first prompt.
       if (isNew && pendingAssign && pendingAssign.cwd === msg.cwd && Date.now() - pendingAssign.at < 20000) { const pt = clickupState.tasks.find(x => x.id === pendingAssign.taskId); assignTicket(pendingAssign.taskId, msg.id, msg.cwd); if (pt) setTimeout(() => api.send({ type: 'renameAgent', id: msg.id, name: '⚔ ' + pt.name.slice(0, 48), quiet: true }), 2000); pendingAssign = null; }
@@ -5154,7 +5172,8 @@ function handleAgentMsg(msg) {
     case 'usageHistory': if ((msg.label || '') === (usageView || '')) handleUsageHistory(msg.points, msg.since); break;
     case 'usageStamped': if (usageModalKey) getUsageHist(0); break;
     case 'accountInfo': handleAccountInfo(msg); break;
-    case 'agentAccount': { const a = agents.get(msg.id); if (a) { a.account = msg.account; if (selectedId === msg.id) document.getElementById('term-agent-name').textContent = termAgentLabel(a); } break; }
+    case 'agentAccount': { const a = agents.get(msg.id); if (a) { a.account = msg.account; refreshAgentLogin(msg.id); } break; }
+    case 'agentRunAs': { const a = agents.get(msg.id); if (a) { a.runAs = msg.runAs || null; refreshAgentLogin(msg.id); } break; }
     case 'accountUsage': otherUsage[msg.label] = msg.usage; scheduleRender(); if (msg.label === usageView) { getUsageHist(usageHistAll ? 0 : Date.now() - 8 * 86400000); renderUsageModal(); } break;
     case 'accountLoginComplete': api.send({ type: 'saveAccount' }); api.send({ type: 'setupRecheck' }); break;
     case 'peersState': { peersState = msg; renderPeersSec(); if (worldView) scheduleRender(); break; }
@@ -5273,6 +5292,7 @@ function handleAccountInfo(msg) {
     btn.title = 'No credentials — run claude in a terminal to login';
   }
   scheduleRender(); // the usage bar's login switcher
+  if (selectedId != null) refreshAgentLogin(selectedId); // every unpinned chat's account chip follows the main login
 }
 
 // Kebab on the usage bar: whose usage it shows. Picking a login only changes the view, not the active login.

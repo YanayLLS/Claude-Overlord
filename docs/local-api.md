@@ -132,6 +132,7 @@ What each field means:
 | `agent.title` | agentId, title |
 | `agent.tool_start` / `agent.tool_done` | agentId, toolId, tool, status |
 | `agent.send_failed` | agentId, text |
+| `agent.account` | agentId, running, account: the Claude login its CLI runs on changed (started, restarted on another login after `agent_account` / `account_switch` / `account_use`, or stopped); account is the saved login label, null when not running or on an unsaved main login |
 | `agent.moved` | agentId, cwd, feature: the agent now works in another folder (converted to a feature with `agent_to_feature` or from the UI) |
 | `worktree.status` | statuses (`{ path: { level, dirty, unpushed, ahead, pr } }`): worktrees were checked for whether they are safe to delete, every 5 minutes and when a menu or Remove dialog opens; `level` as in `worktree_status` |
 | `feature.repo_added` | agentId, feature, repo, path, branch: an agent in a feature edited a repo the feature did not have yet; that repo got the feature's worktree (`path`, on `branch`) and joined the feature |

@@ -24,6 +24,7 @@
     chev: svg('<path d="m9 6 6 6-6 6"/>', 'ic chev'),
     copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
     check: svg('<path d="m5 12 5 5 9-10"/>'),
+    user: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
     shield: svg('<path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/>'),
     diff: svg('<path d="M12 3v18"/><path d="M5 8h4M7 6v4"/><path d="M15 16h4"/><rect x="3" y="3" width="18" height="18" rx="2"/>'),
     artifact: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M7 6.5h.01M10 6.5h.01"/><path d="m10 13-2 2 2 2M14 13l2 2-2 2"/>'),
@@ -1164,6 +1165,15 @@
   // Send a message (yours or a reply) to another agent: it arrives there as your message.
   function openFwdMenu(btn, text) {
     document.getElementById('chat-fwd-menu')?.remove();
+  // The account chip: Run as another saved login (index.html runAsItems), placed just above the chip.
+  function openAccountMenu(chip) {
+    const items = runAsItems(agents.get(selectedId), selectedId); if (!items.length) return;
+    const r = chip.getBoundingClientRect();
+    showCtxMenu({ clientX: r.left, clientY: r.top }, items);
+    const m = document.getElementById('agent-ctx-menu'); if (!m) return;
+    const h = m.getBoundingClientRect();
+    m.style.top = Math.max(8, r.top - h.height - 8) + 'px'; m.style.left = Math.max(8, Math.min(r.right - h.width, innerWidth - h.width - 8)) + 'px';
+  }
     const list = [...agents].filter(([k, x]) => k !== selectedId && !x.archived && !x.dead);
     const m = document.createElement('div'); m.id = 'chat-fwd-menu'; m.setAttribute('role', 'menu');
     m.innerHTML = '<div class="mm-k">Send to</div>' + (list.length ? list.map(([k, x]) => `<button type="button" role="menuitem" class="mm-i" data-to="${k}">${ICON.agent}<span>${escH(x.title || 'Agent')} <small>${escH(String(x.cwd || '').split(/[\\/]/).pop())}</small></span></button>`).join('') : '<div class="mm-k">No other agents</div>');
@@ -1188,7 +1198,7 @@
 
   // ── Composer chips: permission mode (opens the mode menu), model · effort, context used ──
   function chipsHtml(a, mode) {
-    const s = a.stats || {}, m = MODES[mode] || null;
+    const s = a.stats || {}, m = MODES[mode] || null, lg = typeof agentLogin === 'function' ? agentLogin(a) : null;
     const win = typeof ctxWindow === 'function' ? ctxWindow(s.modelFamily, s.ctxTok) : 200000;
     const pct = s.ctxTok ? Math.min(100, Math.round(s.ctxTok / win * 100)) : 0, r = 7, c = 2 * Math.PI * r;
     const model = String(s.model || '').replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^\w/, x => x.toUpperCase());
@@ -1203,6 +1213,8 @@
       + (model ? `<button type="button" class="chip model" data-act="model" aria-haspopup="menu" title="${escH(s.model)}">${escH(model)}${s.effort ? ` <em>${escH(s.effort)}</em>` : ''}</button>` : '')
       + `<button type="button" class="chip icon" data-act="view-menu" aria-haspopup="menu" title="Text size and shortcuts">${ICON.more}</button>`;
   }
+      // The Claude login it runs on (index.html agentLogin), and where an idle restart will move it; click: Run as.
+      + (lg && lg.cur ? `<button type="button" class="chip acct${lg.next ? ' moving' : ''}" data-act="account" aria-haspopup="menu" title="${lg.next ? `Moves to ${escH(lg.next)} when idle` : `Claude account: ${escH(lg.cur)}`}">${ICON.user}<span class="l">${escH(lg.cur)}</span>${lg.next ? `<span class="s">→ ${escH(lg.next)}</span>` : ''}</button>` : '')
   // ⋯ in the composer: text size (A− / A+, remembered) and the keyboard shortcuts.
   const ZOOMS = [0.9, 1, 1.1, 1.2, 1.35];
   let zoom = (() => { try { return +localStorage.getItem('chatZoom') || 1; } catch { return 1; } })();
@@ -1832,6 +1844,7 @@
       else if (act.dataset.act === 'session-changes') openSessionChanges();
       else if (act.dataset.act === 'view-menu') openViewMenu(act);
       else if (act.dataset.act === 'expand-earlier') { expanded.add(selectedId); rerender(); }
+      else if (act.dataset.act === 'account') openAccountMenu(act);
       else if (act.dataset.act === 'mark') toggleMark(act.dataset.ts);
       else { switchTermTab('terminal'); askFlip = true; const x = xterms.get(selectedId); if (x) x.terminal.focus(); }
       return;
@@ -2417,5 +2430,5 @@
   let askTick = 0;
   const onTerm = (id) => { if (id === selectedId && !askTick && document.querySelector('#conversation .card.ask')) askTick = requestAnimationFrame(() => { askTick = 0; rerender(); }); };
   window.chatUi = { mentionChips, onTerm, onAskInput, sending: (id) => (pending.get(id) || []).some(p => !p.held), onEscSent, dropPending: (id) => { const l = pending.get(id); if (l) l.pop(); }, doneToast, maybeDone, rewindStep, rewindPick: (k) => rewindPick(k), stop, askStep, askTab, askTo: (k) => askMove(k), askState: () => screenAsk(selectedId), linkLabel, onTask, onLinkTitle, onNextSuggest, linkWaiters, permToast, dropToast, syncInbox, toggleSplit, openFind, closeFind, jumpPrompt, onMsg, paint, onClick, syncJump, SPARK, keys, addPending: (id, text, imgs = [], held = false, match = '', pastes = [], restore = null) => { if (/^\/btw\s/.test(text || '') && !held) { btwAsk.set(id, { q: text.replace(/^\/btw\s+/, '').trim(), at: Date.now() }); return rerender(); } // its card, not a queued message (the agent isn't working on it)
-      if (!pending.has(id)) pending.set(id, []); pending.get(id).push({ text, imgs, held, match, pastes, restore, at: Date.now() }); const cv = document.getElementById('conversation'); if (cv && cv.dataset.for === String(id)) cv._sent = true; /* to the top of the view once it shows there */ const ag = agents.get(id); if (ag) { ag._stopAt = 0; ag._reverted = 0; ag._sendAt = Date.now(); } }, releasePending: (id) => { const p = (pending.get(id) || []).find(x => x.held); if (p) { p.held = false; p.at = Date.now(); } }, onMdReady: (fn) => { rerender = fn; } };
+      if (!pending.has(id)) pending.set(id, []); pending.get(id).push({ text, imgs, held, match, pastes, restore, at: Date.now() }); const cv = document.getElementById('conversation'); if (cv && cv.dataset.for === String(id)) cv._sent = true; /* to the top of the view once it shows there */ const ag = agents.get(id); if (ag) { ag._stopAt = 0; ag._reverted = 0; ag._sendAt = Date.now(); } }, releasePending: (id) => { const p = (pending.get(id) || []).find(x => x.held); if (p) { p.held = false; p.at = Date.now(); } }, onMdReady: (fn) => { rerender = fn; }, rerender: () => rerender() };
 })();

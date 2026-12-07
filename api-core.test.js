@@ -79,6 +79,10 @@ test('agent_to_feature converts, or only plans with dryRun, and needs a name to 
   assert.deepStrictEqual(calls, [[3, 'XR', false], [3, '', true]]);
   await assert.rejects(api.call('agent_to_feature', { agentId: 3 }), { status: 400 });
 });
+test('agentRunAs becomes agent.account', () => {
+  assert.deepStrictEqual(toEvent({ type: 'agentRunAs', id: 2, runAs: { label: 'work' } }), { type: 'agent.account', agentId: 2, running: true, account: 'work' });
+  assert.deepStrictEqual(toEvent({ type: 'agentRunAs', id: 2, runAs: null }), { type: 'agent.account', agentId: 2, running: false, account: null });
+});
 test('agentCwd becomes agent.moved', () => {
   assert.deepStrictEqual(toEvent({ type: 'agentCwd', id: 2, cwd: 'C:/wt/web/XR', feature: 'XR' }), { type: 'agent.moved', agentId: 2, cwd: 'C:/wt/web/XR', feature: 'XR' });
 });

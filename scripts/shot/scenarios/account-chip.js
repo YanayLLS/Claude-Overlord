@@ -1,0 +1,26 @@
+// The account chip in the Chat composer: the login the agent runs on, a pending move, and the main login switching.
+//   npx electron scripts/shot/run.js scripts/shot/scenarios/account-chip.js <outDir>
+module.exports = async ({ inject, js, shot, wait }) => {
+  await inject({ type: 'settings', settings: { knownProjects: ['C:/Work/overlord'], projects: {} } });
+  const acc = (active) => ({ type: 'accountInfo', activeLabel: active, email: active === 'work' ? 'yanay@lls-ltd.com' : 'mrnadel@gmail.com', hasCredentials: true,
+    accounts: [{ label: 'work', email: 'yanay@lls-ltd.com', signedIn: true }, { label: 'mrnadel', email: 'mrnadel@gmail.com', signedIn: true }] });
+  await inject(acc('work'));
+  const now = Date.now();
+  await inject({ type: 'agentCreated', id: 1, cwd: 'C:/Work/overlord', sessionId: 's1', title: 'Account demo', customName: true, agentName: 'Ash', createdAt: now - 60000, runAs: { label: 'work' } });
+  await inject({ type: 'agentStats', id: 1, stats: { model: 'claude-opus-5-5', ctxTok: 40000, modelFamily: 'opus' } });
+  await js(`focusAgent(1); switchTermTab('conversation'); true`);
+  await inject({ type: 'timelineData', id: 1, events: [{ type: 'prompt', text: 'hey', ts: new Date(now - 50000).toISOString() }, { type: 'text', text: 'Hi.', ts: new Date(now - 40000).toISOString() }] });
+  const chip = () => js(`(document.querySelector('#chat-chips .chip.acct') || {}).textContent || 'NO CHIP'`);
+  await wait(400); console.log('main:', await chip()); await shot('1-main');
+  await inject({ type: 'agentAccount', id: 1, account: 'mrnadel' }); // account_use: pinned, still running on work
+  await wait(300); console.log('pending:', await chip()); await shot('2-pending');
+  await inject({ type: 'agentRunAs', id: 1, runAs: { label: 'mrnadel' } }); // restarted on it
+  await wait(300); console.log('moved:', await chip()); await shot('3-moved');
+  await inject({ type: 'agentAccount', id: 1, account: null }); await inject({ type: 'agentRunAs', id: 1, runAs: { label: 'work' } });
+  await inject(acc('mrnadel')); // main login switched: unpinned agent moves at idle
+  await wait(300); console.log('main switched:', await chip());
+  await inject({ type: 'agentRunAs', id: 1, runAs: null }); // not running: shows where it starts next
+  await wait(300); console.log('stopped:', await chip());
+  await js(`document.querySelector('#chat-chips .chip.acct').click(); true`);
+  await wait(200); console.log('menu:', await js(`(document.getElementById('agent-ctx-menu') || {}).textContent || 'NO MENU'`)); await shot('4-menu');
+};

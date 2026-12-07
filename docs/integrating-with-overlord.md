@@ -118,6 +118,7 @@ Every event has `type`, `seq`, `at` (ISO time) and, for agent events, `agentId`.
 | `agent.title` | `title` |
 | `agent.tool_start`, `agent.tool_done` | `toolId`, `tool`, `status` |
 | `agent.send_failed` | `text` |
+| `agent.account` | `agentId`, `running`, `account` (saved login label the CLI runs on) |
 | `agent.moved` | `agentId`, `cwd`, `feature` |
 | `feature.repo_added` | `agentId`, `feature`, `repo`, `path`, `branch` |
 | `chat.message` | `conversation` (`{type: 'peer' or 'group', id}`), `group`, `message` |

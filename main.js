@@ -791,7 +791,7 @@ function sendFullState() {
   if (settings.prCache) send({ type: 'prList', ...settings.prCache, error: null });
   if (settings.actionsCache) send({ type: 'actionsList', runs: settings.actionsCache, error: null });
   for (const [id, a] of agents) {
-    send({ type: 'agentCreated', id, cwd: a.cwd, sessionId: a.sessionId, title: a.title, customName: a.customName || false, createdAt: a.createdAt, agentName: a.agentName, archived: a.archived || false, archivedAt: a.archivedAt || null, account: a.account || null, procAt: (terminals.get(id) && terminals.get(id)._at) || null, chatHides: a.chatHides || [] });
+    send({ type: 'agentCreated', id, cwd: a.cwd, sessionId: a.sessionId, title: a.title, customName: a.customName || false, createdAt: a.createdAt, agentName: a.agentName, archived: a.archived || false, archivedAt: a.archivedAt || null, account: a.account || null, runAs: (terminals.has(id) && a.runAs) || null, procAt: (terminals.get(id) && terminals.get(id)._at) || null, chatHides: a.chatHides || [] });
     if (a.sleeping) send({ type: 'sleeping', id, on: true });
     if (a.lastPrompt) send({ type: 'prompt', id, text: a.lastPrompt });
     if (a.promptHistory.length) send({ type: 'promptHistory', id, prompts: [...a.promptHistory] });
@@ -1588,7 +1588,7 @@ function saveState() {
     let jsonlSize = 0;
     try { jsonlSize = fs.statSync(a.jsonlFile).size; } catch {}
     const termProc = terminals.get(id);
-    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
+    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, runAs: termProc && a.runAs ? a.runAs : null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
   }
   const state = { agents: agentEntries, settings };
   try {
@@ -1713,7 +1713,7 @@ function restoreAgents(state) {
       lastText: lastText || '', lastPrompt: lastPrompt || '', title: title || '', aiTitle: entry.aiTitle || '', rcTitle: entry.rcTitle, customName: customName || false,
       promptHistory: entry.promptHistory || [], chatHides: Array.isArray(entry.chatHides) ? entry.chatHides : [], titlePending: false, createdAt: createdAt || Date.now(),
       crashCount: 0, cronCount: entry.cronCount || 0, compacting: false, orphanAlive: false, agentName: agentName, spinnerText: '',
-      archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null,
+      archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null, runAs: entry.runAs || null,
       stats: savedStats, pageUrl: entry.pageUrl || '', // the page its browser showed, reopened when you next focus it
     };
     // ponytail: one sync JSONL read per agent, only until aiTitle is in saved state
@@ -1924,6 +1924,7 @@ function handleTermExit(id, exitCode) {
   const a = agents.get(id);
   if (!a) return;
   terminals.delete(id);
+  setRunAs(a, undefined);
   if (!a.archived) resendUnconfirmed(id); // they wait for the next CLI (auto-resume, restart); none comes → back to the box
   const hadBg = a.bgTasks?.size > 0;
   a.bgTasks?.clear(); // background shells/agents die with the Claude process
@@ -2067,6 +2068,7 @@ function doSpawnTerminal(id, attached) {
     if (attached) {
       // Same Claude process as before the restart: it's already at its prompt or mid-turn.
       a.claudeReady = true;
+      if (a.runAs) send({ type: 'agentRunAs', id, runAs: a.runAs }); // same process, same login as before the restart
       a._resumeHandled = true; // its boot output is long gone — nothing to scan for resume errors
       termBufSet(id, (proc.replay || '').slice(-TERM_BUFFER_MAX));
       if (proc.replay) send({ type: 'termData', id, data: proc.replay });
@@ -2075,6 +2077,7 @@ function doSpawnTerminal(id, attached) {
       try { proc.resize(sz.cols, Math.max(1, sz.rows - 1)); } catch {}
       setTimeout(() => { try { proc.resize(sz.cols, sz.rows); } catch {} }, 150);
     } else {
+      setRunAs(a, a.account || loadAccounts().activeLabel || null); // the account chip shows what it really runs on
       a.bgTasks?.clear(); a._loginMove = false; // a new Claude process: the old one's background tasks died with it, and it starts on the active login
       applyLastTermSize(id, proc);
       a.claudeReady = false; // respawn: wait for Claude's prompt again before injecting peer messages
@@ -4402,6 +4405,13 @@ async function checkCreds() {
   flog('credentials reverted to', owner, 'by an old-login refresh; put', data.activeLabel, 'back');
 }
 
+// The login an agent's running claude was started on: { label } (label null = an unsaved main login), null = not running.
+// a.account / activeLabel say where it should run; until an idle restart moves it the two differ (index.html agentLogin).
+function setRunAs(a, label) {
+  const v = label === undefined ? null : { label };
+  if (JSON.stringify(a.runAs || null) === JSON.stringify(v)) return;
+  a.runAs = v; send({ type: 'agentRunAs', id: a.id, runAs: v });
+}
 // ── Agents pinned to another saved login (account-core.js) ──
 const acctCore = require('./account-core');
 const findAccount = (data, label) => data.accounts.find(x => x.label === label);
