@@ -1214,7 +1214,8 @@
       + `<button type="button" class="chip icon" data-act="view-menu" aria-haspopup="menu" title="Text size and shortcuts">${ICON.more}</button>`;
   }
       // The Claude login it runs on (index.html agentLogin), and where an idle restart will move it; click: Run as.
-      + (lg && lg.cur ? `<button type="button" class="chip acct${lg.next ? ' moving' : ''}" data-act="account" aria-haspopup="menu" title="${lg.next ? `Moves to ${escH(lg.next)} when idle` : `Claude account: ${escH(lg.cur)}`}">${ICON.user}<span class="l">${escH(lg.cur)}</span>${lg.next ? `<span class="s">→ ${escH(lg.next)}</span>` : ''}</button>` : '')
+      // An avatar: the email's first letter on a hue of its own, so each login is told apart at a glance; the email in its tooltip.
+      + (lg && lg.cur ? `<button type="button" class="chip acct${lg.next ? ' moving' : ''}" data-act="account" aria-haspopup="menu" aria-label="Claude account ${escH(lg.cur)}" title="${escH(lg.cur)}${lg.next ? ` → ${escH(lg.next)} when idle` : ''}" style="--h:${[...lg.cur].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)}">${escH(lg.cur[0].toUpperCase())}</button>` : '')
   // ⋯ in the composer: text size (A− / A+, remembered) and the keyboard shortcuts.
   const ZOOMS = [0.9, 1, 1.1, 1.2, 1.35];
   let zoom = (() => { try { return +localStorage.getItem('chatZoom') || 1; } catch { return 1; } })();

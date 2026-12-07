@@ -727,11 +727,9 @@ body.world-mode #hdr-chat { display: none; }
 :root body #term.peek > #term-peek-x { display: block; position: absolute; top: 24px; right: 28px; z-index: 8; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.45); color: #fff; font: 600 16px/1 var(--ui-font); cursor: pointer; }
 :root body #chat-chips .chip.name { font-family: 'Geist Mono', monospace; font-size: 12px; color: var(--dim); }
 :root body #chat-chips .chip.name:hover { color: var(--text); }
-:root body #chat-chips .chip.acct { color: var(--dim); max-width: 280px; min-width: 0; }
-:root body #chat-chips .chip.acct .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-:root body #chat-chips .chip.acct:hover { color: var(--text); }
-:root body #chat-chips .chip.acct.moving { color: var(--yellow, #b7791f); }
-:root body #chat-chips .chip.acct .s { white-space: nowrap; }
+:root body #chat-chips .chip.acct { width: 22px; height: 22px; padding: 0; justify-content: center; border-radius: 50%; font: 600 11px/1 Geist, sans-serif; color: #fff; background: hsl(var(--h) 55% 45%); }
+:root body #chat-chips .chip.acct:hover { filter: brightness(1.15); }
+:root body #chat-chips .chip.acct.moving { box-shadow: 0 0 0 2px var(--yellow); }
 /* Their hover card */
 #chat-hover { position: fixed; z-index: 30; width: 300px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border-hi); background: var(--pop, var(--surface0)); box-shadow: 0 10px 32px rgba(0,0,0,.25); font-size: 12px; color: var(--text); pointer-events: none; animation: chat-in .14s ease-out; }
 #chat-hover[hidden] { display: none; }
