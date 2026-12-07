@@ -106,7 +106,7 @@
     return !byName.size ? html : html.replace(/(^|[^\w@&;])@([A-Za-z][A-Za-z0-9]*)(?![\w@])/g, (m, pre, n) => {
       const hit = byName.get(n.toLowerCase()); if (!hit) return m;
       const [id, a] = hit;
-      return pre + '<button type="button" class="ment" style="--h:' + [...a.agentName].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7) + '" data-goto-agent="' + id + '">@' + escH(a.agentName) + '</button>';
+      return pre + chip(id, a, [...a.agentName].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7), m.slice(pre.length));
     });
   }
   const tagChips = (text, own) => inlineRich(mentionChips(escH(text)), own);
@@ -667,6 +667,9 @@
     for (const o of opts) { const m = /^(.*?)\s*[✔✓√]$/.exec(o.label); if (m && m[1]) { o.label = m[1]; o.chosen = true; } }
     const chat = opts.findIndex(o => o.sep && /^chat about this/i.test(o.label)), t = chat > 0 && !opts[chat].bare && opts[chat - 1]; // with previews (a bare "Chat about this") there's no typing row
     if (t && !opts.some(o => /^(type something|other)\b/i.test(o.label)) && !isBox(t.label)) { t.typed = t.label; t.label = 'Type something.'; }
+    // The review step of newer CLIs has no question line ("Review your answers", the answers, then "1. Submit answers"):
+    // it read as no question, and the card fell back to the first one, to be answered again.
+    if (opts[0] && /^submit answers$/i.test(opts[0].label) && rows.some(r => /review your answers/i.test(r))) q.splice(0, q.length, 'Ready to submit your answers?');
     return { question: q.join(' ').replace(/^[?❓\s]+/, ''), options: opts, focus, pf, preview: preview.join('\n').replace(/\s+$/, ''), dialog: first >= 0 && (dialog || menuLast), tabs };
   }
   // The CLI's rewind list (Esc Esc): each earlier prompt, the change made after it ("2 files changed +83") and which
@@ -791,10 +794,10 @@
     // The review's body, as the CLI draws it: "⚠ You have not answered all questions", then "● question" / "→ answer".
     let rv = '';
     if (review) {
-      const rows = screenOf(selectedId, 40, true) || [], from = rows.findIndex(r => /review your answers/i.test(r)), to = rows.findIndex((r, i) => i > from && /submit your answers/i.test(r));
+      const rows = screenOf(selectedId, 40, true) || [], from = rows.findIndex(r => /review your answers/i.test(r)), to = rows.findIndex((r, i) => i > from && /submit your answers|^\s*[❯›>]?\s*1\.\s+Submit answers/i.test(r));
       // a question can sit in a left rule and wrap: its next row ("│   tool right away?") continues it
-      const body = from >= 0 && to > from ? rows.slice(from + 1, to).map(r => r.replace(/^\s*[│┃]/, '').trim()).filter(Boolean).reduce((acc, r) => { if (acc.length && !/^[●⚠→]/.test(r)) acc[acc.length - 1] += ' ' + r; else acc.push(r); return acc; }, []) : [];
-      rv = body.length ? `<div class="ask-review">${body.map(r => /^⚠/.test(r) ? `<div class="warn">${escH(r.replace(/^⚠\s*/, ''))}</div>` : /^→/.test(r) ? `<div class="ans">${escH(r.replace(/^→\s*/, ''))}</div>` : `<div class="rq">${escH(r.replace(/^●\s*/, ''))}</div>`).join('')}</div>` : '';
+      const body = from >= 0 && to > from ? rows.slice(from + 1, to).map(r => r.replace(/^\s*[│┃]/, '').trim()).filter(Boolean).reduce((acc, r, _i, all) => { if (acc.length && !/^[●⚠→]/.test(r) && !(/^→|questions are unanswered/i.test(acc[acc.length - 1]) && !all.some(x => /^●/.test(x)))) acc[acc.length - 1] += ' ' + r; else acc.push(r); return acc; }, []) : []; // newer CLIs draw the question bare (no ●): the row after an answer is the next question
+      rv = body.length ? `<div class="ask-review">${body.map(r => /^⚠|questions are unanswered/i.test(r) ? `<div class="warn">${escH(r.replace(/^⚠\s*/, ''))}</div>` : /^→/.test(r) ? `<div class="ans">${escH(r.replace(/^→\s*/, ''))}</div>` : `<div class="rq">${escH(r.replace(/^●\s*/, ''))}</div>`).join('')}</div>` : '';
     }
     const pv = prevHtml(q, s, a); // with previews the CLI lists labels only, no descriptions
     const hd = tabs || review ? '' : String((hq && hq.header) || a.header || '').trim(); // one question's chip (the CLI's "[ ] Solution")
