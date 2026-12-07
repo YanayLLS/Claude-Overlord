@@ -5157,7 +5157,7 @@ function handleAgentMsg(msg) {
       b.style.display = ''; b.className = 'hdr-btn ' + (has ? 'has' : 'clean'); b.disabled = !has;
       b.innerHTML = has ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg><span>Push</span><span class="push-n">' + escapeHtml(msg.summary) + '</span>'
         : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
-      b.title = !has ? 'Nothing to push' : (msg.plan === 'push' ? 'Push to master' : 'An agent commits, bumps the version and pushes')
+      b.title = !has ? 'Nothing to push' : (msg.plan === 'push' ? 'Push to master' : 'Commit and push to master')
         + (msg.log && msg.log.length ? '\n\n' + msg.log.map(l => '• ' + l).join('\n') : '');
       b.onclick = () => { b.classList.add('busy'); b.disabled = true; b.innerHTML = '<span class="setup-spin"></span><span>Pushing…</span>'; api.send({ type: 'gitPush' }); };
       break;

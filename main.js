@@ -232,7 +232,9 @@ async function checkGitLocal() {
   const s = await gitLocalState(); if (!s) return;
   send({ type: 'gitLocal', ...s, summary: pushCore.pushSummary(s), plan: pushCore.pushPlan(s) });
 }
-// Committed, bumped, on top of master: push it straight. Anything needing judgement goes to a new agent in this folder.
+// Only commits: merge origin/master if it moved on (a version-only clash resolves itself, anything else aborts), bump the
+// patch version if no commit did, push. Uncommitted files go to headless Claude (claude -p, low priority) in this folder.
+// The button stays busy until done; a toast says what happened.
 async function doGitPush() {
   if (!isGitCheckout() || gitPushBusy) return;
   gitPushBusy = true;
@@ -241,11 +243,38 @@ async function doGitPush() {
     const s = await gitLocalState(); if (!s) return;
     const plan = pushCore.pushPlan(s);
     if (plan === 'push') {
+      const fail = (m) => send({ type: 'toast', text: 'Push failed: ' + String(m).split('\n')[0].slice(0, 160) });
+      if (s.behind) {
+        const m = await gitCmd(['merge', '--no-edit', 'origin/master']);
+        if (!m.ok) {
+          const u = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+          const pj = path.join(APP_DIR, 'package.json');
+          const fixed = u.out === 'package.json' && resolveVersionConflicts(fs.readFileSync(pj, 'utf8'));
+          if (fixed) { fs.writeFileSync(pj, fixed); await gitCmd(['add', 'package.json']); }
+          if (!fixed || !(await gitCmd(['commit', '--no-edit'])).ok) { await gitCmd(['merge', '--abort']); return fail('your commits conflict with master in ' + (u.out || 'some files').split('\n').join(', ')); }
+        }
+      }
+      const head = await gitCmd(['show', 'HEAD:package.json']); let headVer = ''; try { headVer = JSON.parse(head.out).version; } catch {}
+      const to = pushCore.bumpTo(headVer, s.originVer);
+      if (to) {
+        const pj = path.join(APP_DIR, 'package.json');
+        fs.writeFileSync(pj, fs.readFileSync(pj, 'utf8').replace(/("version":\s*")[^"]+"/, `$1${to}"`));
+        const c = await gitCmd(['commit', '-m', `chore: bump version to ${to}`, '--', 'package.json']);
+        if (!c.ok) return fail(c.err);
+      }
       const r = await gitCmd(['push', 'origin', 'HEAD:master'], 60000);
-      send({ type: 'toast', text: r.ok ? `Pushed ${pushCore.pushSummary(s)} (v${s.headVer})` : 'Push failed: ' + r.err.split('\n')[0].slice(0, 160) });
+      if (!r.ok) return fail(r.err);
+      send({ type: 'toast', text: `Pushed ${pushCore.pushSummary(s)} as v${to || headVer}` });
     } else if (plan === 'agent') {
       const busy = [...agents.values()].filter(a => !a.archived && !a.sleeping && holders.insideDir(a.cwd, APP_DIR) && shownStatus(a) === 'active').map(a => a.agentName);
-      createAgent(APP_DIR, pushCore.agentPrompt({ ...s, busy }));
+      const exe = claudeBinary(); if (!exe) { send({ type: 'toast', text: 'Push needs Claude Code installed' }); return; }
+      const r = await new Promise((resolve) => {
+        const c = execFile(exe, ['-p', pushCore.agentPrompt({ ...s, busy }), '--permission-mode', 'bypassPermissions', '--model', 'sonnet'],
+          { cwd: APP_DIR, timeout: 15 * 60e3, windowsHide: true, maxBuffer: 8 << 20 }, (err, out, se) => resolve({ ok: !err, out: String(out || '').trim(), err: String(se || (err && err.message) || '').trim() }));
+        try { c.stdin.end(); os.setPriority(c.pid, os.constants.priority.PRIORITY_LOW); } catch {} // an open stdin stalls claude -p
+      });
+      const last = (r.ok ? r.out : r.err).split('\n').filter(l => l.trim() && !/^I (AM|NEED)\b/.test(l.trim())).pop() || ''; // a CLAUDE.md done marker isn't news
+      send({ type: 'toast', text: (r.ok ? '' : 'Push failed: ') + last.slice(0, 200) });
     }
   } finally { gitPushBusy = false; checkGitLocal(); }
 }

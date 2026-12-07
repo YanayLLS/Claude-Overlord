@@ -1,11 +1,13 @@
 // Run: node push-core.test.js
 const assert = require('assert');
-const { pushPlan, pushSummary, agentPrompt, verGt } = require('./push-core');
+const { pushPlan, bumpTo, pushSummary, agentPrompt, verGt } = require('./push-core');
 
 assert.strictEqual(pushPlan({}), 'none');
-assert.strictEqual(pushPlan({ ahead: 2, headVer: '1.2.10', originVer: '1.2.9' }), 'push');
-assert.strictEqual(pushPlan({ ahead: 2, headVer: '1.2.9', originVer: '1.2.9' }), 'agent'); // no version bump
-assert.strictEqual(pushPlan({ ahead: 1, behind: 3, headVer: '1.3.0', originVer: '1.2.9' }), 'agent'); // master moved on
+assert.strictEqual(pushPlan({ ahead: 2 }), 'push');
+assert.strictEqual(pushPlan({ ahead: 1, behind: 3 }), 'push'); // merged, then pushed
+assert.strictEqual(bumpTo('1.2.10', '1.2.9'), '');
+assert.strictEqual(bumpTo('1.2.9', '1.2.9'), '1.2.10');
+assert.strictEqual(bumpTo('1.2.3', '1.4.0'), '1.4.1'); // master moved past us
 assert.strictEqual(pushPlan({ dirty: 1 }), 'agent');
 assert.strictEqual(pushPlan({ behind: 4 }), 'none'); // only behind: that's the update button's job
 
