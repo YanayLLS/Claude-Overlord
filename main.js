@@ -214,6 +214,42 @@ async function checkGitUpdate() {
   });
 }
 
+// What this checkout has to push (uncommitted files, commits not on origin/master), for the top bar's push button.
+// Local refs only (checkGitUpdate does the fetch), so it's cheap enough to run every 20 s.
+const pushCore = require('./push-core');
+async function gitLocalState() {
+  const [st, ahead, behind, head, origin] = await Promise.all([
+    gitCmd(['status', '--porcelain']), gitCmd(['rev-list', '--count', 'origin/master..HEAD']), gitCmd(['rev-list', '--count', 'HEAD..origin/master']),
+    gitCmd(['show', 'HEAD:package.json']), gitCmd(['show', 'origin/master:package.json'])]);
+  if (!st.ok || !ahead.ok) return null;
+  const ver = (r) => { try { return JSON.parse(r.out).version; } catch { return ''; } };
+  return { dirty: st.out ? st.out.split('\n').length : 0, ahead: Number(ahead.out) || 0, behind: Number(behind.out) || 0, headVer: ver(head), originVer: ver(origin),
+    log: (await gitCmd(['log', '--format=%s', '-n', '20', 'origin/master..HEAD'])).out.split('\n').filter(Boolean) };
+}
+let gitPushBusy = false;
+async function checkGitLocal() {
+  if (!isGitCheckout() || gitPushBusy) return;
+  const s = await gitLocalState(); if (!s) return;
+  send({ type: 'gitLocal', ...s, summary: pushCore.pushSummary(s), plan: pushCore.pushPlan(s) });
+}
+// Committed, bumped, on top of master: push it straight. Anything needing judgement goes to a new agent in this folder.
+async function doGitPush() {
+  if (!isGitCheckout() || gitPushBusy) return;
+  gitPushBusy = true;
+  try {
+    await gitCmd(['fetch', 'origin', 'master', '--quiet']);
+    const s = await gitLocalState(); if (!s) return;
+    const plan = pushCore.pushPlan(s);
+    if (plan === 'push') {
+      const r = await gitCmd(['push', 'origin', 'HEAD:master'], 60000);
+      send({ type: 'toast', text: r.ok ? `Pushed ${pushCore.pushSummary(s)} (v${s.headVer})` : 'Push failed: ' + r.err.split('\n')[0].slice(0, 160) });
+    } else if (plan === 'agent') {
+      const busy = [...agents.values()].filter(a => !a.archived && !a.sleeping && holders.insideDir(a.cwd, APP_DIR) && shownStatus(a) === 'active').map(a => a.agentName);
+      createAgent(APP_DIR, pushCore.agentPrompt({ ...s, busy }));
+    }
+  } finally { gitPushBusy = false; checkGitLocal(); }
+}
+
 // Fast-forward only: it either applies cleanly or refuses, and can never leave
 // a half-merged tree with conflict markers for the user to discover later.
 async function doGitPull() {
@@ -1407,22 +1443,6 @@ function filePeek({ cwd, file, line, seq, all: whole }) {
     let lines = [], start = 0;
     if (p && !isBinaryFile(p)) try { const all = fs.readFileSync(p, 'utf8').split(/\r?\n/), n = Math.max(1, parseInt(line, 10) || 1); if (whole) { start = 1; lines = all.slice(0, 5000).map(s => s.slice(0, 500)); } else { start = Math.max(1, n - 4); lines = all.slice(start - 1, n + 6).map(s => s.slice(0, 300)); } } catch {}
     send({ type: 'filePeek', seq, path: p, start, line: parseInt(line, 10) || 0, lines });
-  });
-}
-// Everything the agent's folder has uncommitted (tracked changes against HEAD, plus new untracked files), for the
-// Chat view's session changes panel. Raw unified diff; the renderer parses it (chat-core.js parseUnified).
-function gitDiff({ id, cwd }) {
-  if (typeof cwd !== 'string' || !cwd) return;
-  const opts = { cwd, timeout: 20000, maxBuffer: 32 << 20, windowsHide: true };
-  execFile('git', ['diff', 'HEAD', '--no-color', '--unified=3', '--no-ext-diff'], opts, (err, out) => {
-    const diff = err ? '' : String(out).slice(0, 3 << 20);
-    execFile('git', ['ls-files', '--others', '--exclude-standard'], opts, (err2, out2) => {
-      const untracked = [];
-      for (const f of (err2 ? '' : String(out2)).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 30)) {
-        try { const p = path.join(cwd, f), st = fs.statSync(p); if (st.size < 200000) untracked.push({ file: f, text: fs.readFileSync(p, 'utf8').split(/\r?\n/).slice(0, 400).join('\n') }); } catch {}
-      }
-      send({ type: 'gitDiff', id, cwd, diff, untracked, error: err ? String(err.message).slice(0, 200) : '' });
-    });
   });
 }
 
@@ -5977,7 +5997,6 @@ function handleIpc(msg) {
     case 'agentSteps': agentSteps(msg); break;
     case 'openFileAt': openFileAt(msg); break;
     case 'filePeek': filePeek(msg); break;
-    case 'gitDiff': gitDiff(msg); break;
     // The Chat view's Revert file (after the user confirmed): back to HEAD, staged and working copy; then a fresh diff.
     // The Chat view's "Undo this turn's edits" (after the user confirmed): every edit put back, or none (chat-core undoEdits).
     case 'undoTurn': {
@@ -6000,12 +6019,11 @@ function handleIpc(msg) {
       if (msg.untracked) {
         try { fs.unlinkSync(path.join(cwd, f)); send({ type: 'gitReverted', id: msg.id, cwd, file: f, content: before, after: null, deleted: true }); }
         catch (e) { send({ type: 'toast', text: `Couldn't delete ${f}: ${e.message}` }); }
-        gitDiff(msg); break;
+        break;
       }
       execFile('git', ['restore', '--source=HEAD', '--staged', '--worktree', '--', f], { cwd, timeout: 15000, windowsHide: true }, (err) => {
         if (err) send({ type: 'toast', text: `Couldn't revert ${f}: ${String(err.message).split('\n')[0].slice(0, 120)}` });
         else { let after = null; try { after = fs.readFileSync(path.join(cwd, f), 'utf8'); } catch {} send({ type: 'gitReverted', id: msg.id, cwd, file: f, content: before, after }); }
-        gitDiff(msg);
       });
       break;
     }
@@ -6018,7 +6036,6 @@ function handleIpc(msg) {
       let now = null; try { now = fs.readFileSync(p, 'utf8'); } catch {}
       if (now !== (msg.after ?? null)) { send({ type: 'toast', text: `Not undone: ${f} has changed since the revert` }); break; }
       try { fs.writeFileSync(p, msg.content, 'utf8'); } catch (e) { send({ type: 'toast', text: `Couldn't undo: ${e.message}` }); }
-      gitDiff(msg);
       break;
     }
     case 'bgTail': bgTail(msg); break;
@@ -6329,6 +6346,7 @@ function handleIpc(msg) {
     case 'installUpdate': quitBecause('install update asked from the window'); try { fs.writeFileSync(UPDATE_MARK, ''); } catch {} forceQuit = true; ptyHost.stopAndWait(5000).catch(() => {}).then(() => autoUpdater && autoUpdater.quitAndInstall()); break;
     case 'checkGitUpdate': checkGitUpdate(); break;
     case 'gitPull': doGitPull(); break;
+    case 'gitPush': doGitPush(); break;
     case 'approvePr': {
       const url = msg.url;
       if (typeof url !== 'string' || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.test(url)) break;
@@ -7810,6 +7828,7 @@ app.whenReady().then(() => {
     // Source checkout: same idea, different mechanism — watch origin/master.
     setTimeout(() => { _lastUpdateCheck = Date.now(); checkGitUpdate(); }, 4000);
     _checkUpdates = checkGitUpdate;
+    setTimeout(checkGitLocal, 6000); setInterval(checkGitLocal, 20000); // the push button
   }
   if (_checkUpdates) setInterval(checkUpdatesNow, UPDATE_CHECK_MS);
 });

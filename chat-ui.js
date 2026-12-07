@@ -1213,8 +1213,6 @@
     const pct = s.ctxTok ? Math.min(100, Math.round(s.ctxTok / win * 100)) : 0, r = 7, c = 2 * Math.PI * r;
     const model = String(s.model || '').replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^\w/, x => x.toUpperCase());
     return (m ? `<button type="button" class="chip mode m-${m[1]}" data-act="mode" data-mode-cur="${escH(mode)}" aria-haspopup="menu" title="Permission mode">${ICON.shield}<span class="l">${m[0]}</span><span class="s">${m[2]}</span></button>` : '')
-      // Everything uncommitted in the folder, one click away.
-      + `<button type="button" class="chip icon" data-act="session-changes" title="Uncommitted changes in this folder">${ICON.diff}<span class="l">Changes</span></button>`
       + '<span class="grow"></span>'
       // Its @name, as the terminal shows it bottom-right: click copies it, to mention this agent (and its chat) elsewhere.
       + (a.agentName ? `<button type="button" class="chip name" data-act="copy-name" data-name="${escH(a.agentName)}" title="Copy @${escH(a.agentName)}: mention it in another agent to share this chat">@${escH(a.agentName)}</button>` : '')
@@ -1852,7 +1850,6 @@
       else if (act.dataset.act === 'mode') openModeMenu(act, act.dataset.modeCur);
       else if (act.dataset.act === 'model') openModelMenu(act);
       else if (act.dataset.act === 'account') openAccountMenu(act);
-      else if (act.dataset.act === 'session-changes') openSessionChanges();
       else if (act.dataset.act === 'view-menu') openViewMenu(act);
       else if (act.dataset.act === 'expand-earlier') { expanded.add(selectedId); rerender(); }
       else if (act.dataset.act === 'mark') toggleMark(act.dataset.ts);
@@ -1949,17 +1946,6 @@
     }
     for (const f of files.values()) if (f.sections.length > 1) f.sections.forEach((x, j) => { x.label = `Edit ${j + 1} of ${f.sections.length}`; });
     showChanges('This turn', [...files.values()], a, `<button type="button" class="cc-inline" data-inline="1">Show in chat</button>`, () => showEditsInline(evs, from, to));
-  }
-  // Everything uncommitted in the agent's folder (git diff HEAD + new files), in the same panel.
-  function openSessionChanges() {
-    const a = agents.get(selectedId); if (!a) return;
-    showChanges('Uncommitted', null, a); api.send({ type: 'gitDiff', id: selectedId, cwd: a.cwd });
-  }
-  function onGitDiff(msg) {
-    const p = document.getElementById('chat-changes'); if (!p || p.dataset.kind !== 'Uncommitted' || msg.id !== selectedId) return;
-    const files = parseUnified(msg.diff).map(f => ({ path: (msg.cwd || '').replace(/\\/g, '/') + '/' + f.file, rel: f.file, tracked: !f.created, add: f.add, del: f.del, created: f.created, deleted: f.deleted, sections: [{ rows: f.rows }] }));
-    for (const u of msg.untracked || []) { const rows = u.text.split('\n').map(s => ({ t: '+', s })); files.push({ path: (msg.cwd || '').replace(/\\/g, '/') + '/' + u.file, rel: u.file, tracked: false, add: rows.length, del: 0, created: true, sections: [{ rows }] }); }
-    showChanges('Uncommitted', files, agents.get(selectedId), '', null, msg.error && !files.length ? `git: ${msg.error}` : 'Nothing uncommitted');
   }
   // The panel: files on the left (+/−), the picked file's diff on the right. ↑/↓ or j/k move, Esc closes. Per file:
   // Open (at its first change), Copy diff, Whole file (the file as it is now, changed lines marked).
@@ -2247,7 +2233,6 @@
   let undoRevert = null; // the latest Revert's undo, for Ctrl+Z while its toast shows
   document.addEventListener('keydown', (e) => { if (undoRevert && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !/^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) { e.preventDefault(); undoRevert(); } }, true);
   function onMsg(msg) {
-    if (msg.type === 'gitDiff') return onGitDiff(msg);
     // Main handed a message to the CLI (Enter written): from now its bubble can expire. Before, it's still on its way.
     if (msg.type === 'cliSent') { const p = (pending.get(msg.id) || []).filter(x => !x.held && !x.sentAt).sort((x, y) => x.at - y.at)[0]; if (p) p.sentAt = Date.now(); return; }
     // No CLI took it (gone 10 minutes, or the agent was closed): the bubble goes, its text comes back to the box.
@@ -2370,11 +2355,10 @@
     if (target) { align(3); target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash'); }
   }
 
-  // Another agent selected: what showed the old one's work follows the new one (Uncommitted changes reload for its
-  // folder) or closes (a turn's changes, a shell's output, find, the chip menus).
+  // Another agent selected: what showed the old one's work closes (a turn's changes, a shell's output, find, the chip menus).
   function onAgentSwitch() {
     const p = document.getElementById('chat-changes');
-    if (p && p.dataset.kind === 'Uncommitted') openSessionChanges(); else if (p) closeChanges(true);
+    if (p) closeChanges(true);
     closeShell(); closeModeMenu(); closeViewMenu(); document.getElementById('model-ctx-menu')?.remove();
     if (document.getElementById('chat-find') && !document.getElementById('chat-find').hidden) closeFind();
     peekEl.hidden = true;

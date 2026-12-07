@@ -266,6 +266,11 @@ html,body { width:100%; height:100%; background:var(--bg); color:var(--text); ov
 #update-btn.busy::before { animation-duration:1.4s; animation-delay:0s; }
 #update-btn.busy::after, #update-btn.busy .upd-dot { display:none; }
 #update-btn .setup-spin { margin-right:0; }
+#push-btn { gap:6px; }
+#push-btn.clean { color:var(--dim); }
+#push-btn.has { color:var(--accent); padding:0 10px 0 9px; }
+#push-btn .push-n { font-size:11px; font-weight:600; padding:1px 6px; border-radius:var(--r-sm); background:color-mix(in srgb, var(--accent) 14%, transparent); font-variant-numeric:tabular-nums; }
+#push-btn.busy { cursor:progress; }
 @keyframes upd-in { from { opacity:0; transform:translateY(-4px); } }
 @keyframes upd-shine { 0% { transform:translateX(-38%); } 30%, 100% { transform:translateX(38%); } }
 @keyframes upd-ring { 0% { opacity:1; } 70%, 100% { opacity:0; } }
@@ -1309,6 +1314,7 @@ button:focus-visible { outline-offset:0; }
     <button class="hdr-btn" id="hdr-chat" onclick="switchTermTab(termTab === 'conversation' ? 'terminal' : 'conversation')" title="Chat view"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
     <button class="hdr-btn" id="hdr-world" onclick="toggleWorldView()" title="World view: the roster as a 3D map"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></button>
     <button class="hdr-btn" onclick="toggleSettings()" title="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button class="hdr-btn" id="push-btn" style="display:none"></button>
     <button class="hdr-btn update-btn" id="update-btn" style="display:none" title="Restart and install the downloaded update"></button>
     <div id="hdr-more-wrap">
       <button class="hdr-btn" id="hdr-more-btn" onclick="toggleHdrMore(event)" title="More"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
@@ -3294,11 +3300,7 @@ function showModelMenu(e, id) {
     btn.onclick = () => {
       menu.remove();
       if (isCurrent) return;
-      if (a && a.status === 'active') {
-        showToast('Agent must be idle to switch model');
-        return;
-      }
-      api.send({ type: 'termInput', id, data: '/model ' + m.id + '\r' });
+      sendWhenIdle(id, 'model', '/model ' + m.id);
     };
     list.appendChild(btn);
   }
@@ -5136,6 +5138,18 @@ function handleAgentMsg(msg) {
         onclick: () => { setUpdateBtn({ label: 'Updating…', busy: true }); api.send({ type: 'gitPull' }); } });
       break;
     }
+    // Source checkout: what's waiting to push (push-core.js). A check when there's nothing; a click ships it.
+    case 'gitLocal': {
+      const b = document.getElementById('push-btn'); if (!b) break; // main skips this tick while a push runs, so the next one ends the busy state
+      const has = msg.plan !== 'none';
+      b.style.display = ''; b.className = 'hdr-btn ' + (has ? 'has' : 'clean'); b.disabled = !has;
+      b.innerHTML = has ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg><span>Push</span><span class="push-n">' + escapeHtml(msg.summary) + '</span>'
+        : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+      b.title = !has ? 'Nothing to push' : (msg.plan === 'push' ? 'Push to master' : 'An agent commits, bumps the version and pushes')
+        + (msg.log && msg.log.length ? '\n\n' + msg.log.map(l => '• ' + l).join('\n') : '');
+      b.onclick = () => { b.classList.add('busy'); b.disabled = true; b.innerHTML = '<span class="setup-spin"></span><span>Pushing…</span>'; api.send({ type: 'gitPush' }); };
+      break;
+    }
     case 'gitUpdateProgress': setUpdateBtn({ label: msg.text, busy: true }); break;
     case 'gitUpdateResult': {
       if (updBtnArgs) setUpdateBtn(updBtnArgs);
@@ -5164,7 +5178,7 @@ function handleAgentMsg(msg) {
     case 'repoChecks': onRepoChecks(msg.checks); break;
     case 'worktreeRemovePlan': onRemovePlan(msg); break;
     case 'worktreeStatus': onWorktreeStatus(msg); break;
-    case 'agentSteps': case 'bgTail': case 'gitDiff': case 'filePeek': case 'gitReverted': case 'cliSent': case 'sendFailed': chatUi.onMsg(msg); break;
+    case 'agentSteps': case 'bgTail': case 'filePeek': case 'gitReverted': case 'cliSent': case 'sendFailed': chatUi.onMsg(msg); break;
     case 'searchResults': renderSearchResults(msg.results, msg.query); break;
     case 'timelineEvent': handleTimelineEvent(msg); break;
     case 'usage': handleUsage(msg.usage); renderUsageModal(); break;
