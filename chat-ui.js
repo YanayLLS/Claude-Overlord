@@ -1162,18 +1162,28 @@
     const h = m.getBoundingClientRect();
     m.style.top = Math.max(8, r.top - h.height - 8) + 'px'; m.style.left = Math.max(8, Math.min(r.right - h.width, innerWidth - h.width - 8)) + 'px';
   }
+  // An account's avatar: the email's first letter on a hue of its own, so each login is told apart at a glance.
+  const acctHue = (e) => [...e].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  const acctAv = (e) => `<i class="av" style="--h:${acctHue(e)}">${escH(e[0].toUpperCase())}</i>`;
+  // The account chip's menu: every saved login, a check on the one this chat runs on (or is moving to); a pick = Run as.
+  function closeAcctMenu() { document.getElementById('chat-acct-menu')?.remove(); }
+  function openAccountMenu(chip) {
+    if (document.getElementById('chat-acct-menu')) return closeAcctMenu();
+    const a = agents.get(selectedId), info = (typeof _accountInfo !== 'undefined' && _accountInfo) || {}, accts = info.accounts || [];
+    if (!a || !accts.length) return;
+    const want = a.account || info.activeLabel;
+    const m = document.createElement('div'); m.id = 'chat-acct-menu'; m.setAttribute('role', 'menu');
+    m.innerHTML = '<div class="mm-k">Claude account</div>' + accts.map(x => { const e = x.email || x.label, on = x.label === want;
+      return `<button type="button" role="menuitemradio" aria-checked="${on}" class="mm-i${on ? ' on' : ''}" data-acct="${escH(x.label)}">${acctAv(e)}<span>${escH(e)}</span>${on ? ICON.check : ''}</button>`; }).join('');
+    const o = document.getElementById('term-order'); o.appendChild(m);
+    const r = chip.getBoundingClientRect(), ob = o.getBoundingClientRect();
+    m.style.left = Math.max(0, Math.min(r.right - ob.left - m.offsetWidth, ob.width - m.offsetWidth)) + 'px';
+    m.addEventListener('click', (e) => { const b = e.target.closest('[data-acct]'); if (!b) return; closeAcctMenu(); if (b.dataset.acct !== want) api.send({ type: 'setAgentAccount', id: selectedId, label: b.dataset.acct }); });
+    setTimeout(() => document.addEventListener('mousedown', function off(e) { if (!m.contains(e.target) && !e.target.closest('.chip.acct')) closeAcctMenu(); document.removeEventListener('mousedown', off, true); }, true), 0);
+  }
   // Send a message (yours or a reply) to another agent: it arrives there as your message.
   function openFwdMenu(btn, text) {
     document.getElementById('chat-fwd-menu')?.remove();
-  // The account chip: Run as another saved login (index.html runAsItems), placed just above the chip.
-  function openAccountMenu(chip) {
-    const items = runAsItems(agents.get(selectedId), selectedId); if (!items.length) return;
-    const r = chip.getBoundingClientRect();
-    showCtxMenu({ clientX: r.left, clientY: r.top }, items);
-    const m = document.getElementById('agent-ctx-menu'); if (!m) return;
-    const h = m.getBoundingClientRect();
-    m.style.top = Math.max(8, r.top - h.height - 8) + 'px'; m.style.left = Math.max(8, Math.min(r.right - h.width, innerWidth - h.width - 8)) + 'px';
-  }
     const list = [...agents].filter(([k, x]) => k !== selectedId && !x.archived && !x.dead);
     const m = document.createElement('div'); m.id = 'chat-fwd-menu'; m.setAttribute('role', 'menu');
     m.innerHTML = '<div class="mm-k">Send to</div>' + (list.length ? list.map(([k, x]) => `<button type="button" role="menuitem" class="mm-i" data-to="${k}">${ICON.agent}<span>${escH(x.title || 'Agent')} <small>${escH(String(x.cwd || '').split(/[\\/]/).pop())}</small></span></button>`).join('') : '<div class="mm-k">No other agents</div>');
@@ -1209,13 +1219,12 @@
       // Its @name, as the terminal shows it bottom-right: click copies it, to mention this agent (and its chat) elsewhere.
       + (a.agentName ? `<button type="button" class="chip name" data-act="copy-name" data-name="${escH(a.agentName)}" title="Copy @${escH(a.agentName)}: mention it in another agent to share this chat">@${escH(a.agentName)}</button>` : '')
       // Context left before auto-compact, always (it used to hide below half used and read as gone); click puts /compact in the box.
-      + (s.ctxTok ?`<button type="button" class="chip ctx${pct > 80 ? ' hot' : ''}" data-insert="/compact" title="${pct}% of the context used. Click for /compact"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="${r}"/><circle class="v" cx="9" cy="9" r="${r}" stroke-dasharray="${((100 - pct) / 100 * c).toFixed(1)} ${c.toFixed(1)}"/></svg>${100 - pct}% left</button>` : '')
+      + (s.ctxTok ?`<button type="button" class="chip ctx${pct > 80 ? ' hot' : ''}" data-insert="/compact" title="${pct}% of the context used. Click for /compact"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="${r}"/><circle class="v" cx="9" cy="9" r="${r}" stroke-dasharray="${((100 - pct) / 100 * c).toFixed(1)} ${c.toFixed(1)}"/></svg><span class="l">${100 - pct}% left</span></button>` : '')
+      // The Claude login it runs on (index.html agentLogin), and where an idle restart will move it; click: Run as.
+      + (lg && lg.cur ? `<button type="button" class="chip acct${lg.next ? ' moving' : ''}" data-act="account" aria-haspopup="menu" aria-label="Claude account ${escH(lg.cur)}" title="${escH(lg.cur)}${lg.next ? ` → ${escH(lg.next)} when idle` : ''}">${acctAv(lg.cur)}</button>` : '')
       + (model ? `<button type="button" class="chip model" data-act="model" aria-haspopup="menu" title="${escH(s.model)}">${escH(model)}${s.effort ? ` <em>${escH(s.effort)}</em>` : ''}</button>` : '')
       + `<button type="button" class="chip icon" data-act="view-menu" aria-haspopup="menu" title="Text size and shortcuts">${ICON.more}</button>`;
   }
-      // The Claude login it runs on (index.html agentLogin), and where an idle restart will move it; click: Run as.
-      // An avatar: the email's first letter on a hue of its own, so each login is told apart at a glance; the email in its tooltip.
-      + (lg && lg.cur ? `<button type="button" class="chip acct${lg.next ? ' moving' : ''}" data-act="account" aria-haspopup="menu" aria-label="Claude account ${escH(lg.cur)}" title="${escH(lg.cur)}${lg.next ? ` → ${escH(lg.next)} when idle` : ''}" style="--h:${[...lg.cur].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)}">${escH(lg.cur[0].toUpperCase())}</button>` : '')
   // ⋯ in the composer: text size (A− / A+, remembered) and the keyboard shortcuts.
   const ZOOMS = [0.9, 1, 1.1, 1.2, 1.35];
   let zoom = (() => { try { return +localStorage.getItem('chatZoom') || 1; } catch { return 1; } })();
@@ -1842,10 +1851,10 @@
       else if (act.dataset.act === 'turn-edits-inline') showEditsInline(evs || [], +act.dataset.from, +act.dataset.to);
       else if (act.dataset.act === 'mode') openModeMenu(act, act.dataset.modeCur);
       else if (act.dataset.act === 'model') openModelMenu(act);
+      else if (act.dataset.act === 'account') openAccountMenu(act);
       else if (act.dataset.act === 'session-changes') openSessionChanges();
       else if (act.dataset.act === 'view-menu') openViewMenu(act);
       else if (act.dataset.act === 'expand-earlier') { expanded.add(selectedId); rerender(); }
-      else if (act.dataset.act === 'account') openAccountMenu(act);
       else if (act.dataset.act === 'mark') toggleMark(act.dataset.ts);
       else { switchTermTab('terminal'); askFlip = true; const x = xterms.get(selectedId); if (x) x.terminal.focus(); }
       return;
