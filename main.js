@@ -240,6 +240,9 @@ async function doGitPull() {
     send({ type: 'gitUpdateProgress', text: 'Pulling…' });
     const merge = await gitCmd(['merge', '--ff-only', 'origin/master']);
     if (!merge.ok) {
+      const out = merge.err + '\n' + merge.out;
+      const clash = /would be overwritten/.test(out) && out.match(/^\t\S.*$/gm);
+      if (clash) return fail('Your uncommitted edits to ' + clash.map(s => s.trim()).join(', ') + ' clash with this update. Commit them, then update.');
       return fail('Pull failed (not a fast-forward). Resolve it manually:\n' + (merge.err || merge.out).slice(0, 300));
     }
     const after = await gitCmd(['rev-parse', 'HEAD']);

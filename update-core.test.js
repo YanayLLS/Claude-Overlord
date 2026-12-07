@@ -16,11 +16,11 @@ assert.strictEqual(hasTrackedChanges(' M ??weird.js'), true);
 // ── pullBlocker ───────────────────────────────────────
 assert.strictEqual(pullBlocker({ porcelain: '', ahead: 0 }), null);
 assert.strictEqual(pullBlocker({ porcelain: '?? tmp.log\n', ahead: 0 }), null); // untracked is fine
-assert.match(pullBlocker({ porcelain: ' M main.js', ahead: 0 }), /uncommitted/);
+assert.strictEqual(pullBlocker({ porcelain: ' M main.js', ahead: 0 }), null); // ff-only keeps local edits
 assert.match(pullBlocker({ porcelain: '', ahead: 2 }), /2 unpushed commits/);
 assert.match(pullBlocker({ porcelain: '', ahead: 1 }), /1 unpushed commit\b/);
 // dirty wins over ahead — it's the one that loses work
-assert.match(pullBlocker({ porcelain: ' M x.js', ahead: 3 }), /uncommitted/);
+assert.match(pullBlocker({ porcelain: ' M x.js', ahead: 3 }), /3 unpushed/);
 
 // ── needsInstall ──────────────────────────────────────
 assert.strictEqual(needsInstall([]), false);

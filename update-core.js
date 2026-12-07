@@ -10,13 +10,10 @@ function hasTrackedChanges(porcelain) {
     .some(l => !l.startsWith('??'));
 }
 
-// Why a pull must not proceed, or null when it's safe. Refusing is always the
-// right call here: this runs unattended on a repo the user may be working in,
-// and no update is worth eating someone's uncommitted work.
-function pullBlocker({ porcelain, ahead }) {
-  if (hasTrackedChanges(porcelain)) {
-    return 'You have uncommitted changes. Commit or stash them, then update.';
-  }
+// Why a pull must not proceed, or null when it's safe. Uncommitted edits don't
+// block: `git merge --ff-only` keeps them, and refuses by itself (touching
+// nothing) only when an incoming commit changes one of the edited files.
+function pullBlocker({ ahead }) {
   if (Number(ahead) > 0) {
     return `Your branch has ${ahead} unpushed commit${ahead === 1 ? '' : 's'}. Push or reset before updating.`;
   }

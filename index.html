@@ -5121,7 +5121,7 @@ function handleAgentMsg(msg) {
     case 'gitUpdateProgress': setUpdateBtn({ label: msg.text, busy: true }); break;
     case 'gitUpdateResult': {
       if (updBtnArgs) setUpdateBtn(updBtnArgs);
-      if (!msg.ok) alert('Update failed\n\n' + (msg.error || 'unknown error'));
+      if (!msg.ok && msg.error !== 'Already up to date.') showToast('Update failed: ' + (msg.error || 'unknown error'));
       break;
     }
     case 'prActionError': {
