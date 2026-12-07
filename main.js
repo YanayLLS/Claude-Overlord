@@ -236,14 +236,20 @@ async function doGitPull() {
     // is aborted, so the tree is never left with conflict markers.
     const before = await gitCmd(['rev-parse', 'HEAD']);
     send({ type: 'gitUpdateProgress', text: 'Pulling…' });
-    const merge = await gitCmd(['merge', '--no-edit', 'origin/master']);
+    // --autostash carries uncommitted edits (agents' work in progress) across.
+    const merge = await gitCmd(['merge', '--no-edit', '--autostash', 'origin/master']);
     if (!merge.ok) {
-      const out = merge.err + '\n' + merge.out;
-      const clash = /would be overwritten/.test(out) && out.match(/^\t\S.*$/gm);
-      if (clash) return fail('Your uncommitted edits to ' + clash.map(s => s.trim()).join(', ') + ' clash with this update. Commit them, then update.');
       const conflicted = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
-      await gitCmd(['merge', '--abort']);
+      await gitCmd(['merge', '--abort']); // also puts the autostash back
       return fail('Your unpushed commits conflict with this update' + (conflicted.out ? ' in ' + conflicted.out.split('\n').join(', ') : '') + '. Nothing changed.');
+    }
+    // The edits touched the same lines as the update: git left conflict markers
+    // and kept the edits in the stash. Go back to where we were, edits intact.
+    const marked = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+    if (marked.ok && marked.out) {
+      await gitCmd(['reset', '--hard', before.out]);
+      await gitCmd(['stash', 'pop']);
+      return fail('Uncommitted edits to ' + marked.out.split('\n').join(', ') + ' clash with this update. Nothing changed.');
     }
     const after = await gitCmd(['rev-parse', 'HEAD']);
     if (before.out === after.out) return fail('Already up to date.');
