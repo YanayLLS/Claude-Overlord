@@ -268,3 +268,12 @@ test('a Monitor event notice shows the event line, then the watch name, like the
   const r = { type: 'user', message: { content: '<task-notification>\n<task-id>m9</task-id>\n<summary>Monitor event: "suite (rerun)"</summary>\n<event>ok   pause        speed 100  black 704 ms</event>\nIf this event is something the user would act on now, send a PushNotification.\n</task-notification>' } };
   assert.deepStrictEqual(parse(r), [{ type: 'bgdone', ts: null, taskId: 'm9', status: '', text: 'Monitor event: ok pause speed 100 black 704 ms · suite (rerun)' }]);
 });
+
+test('after /login: its output, an id-less task notice and a skill-listing change show as the CLI prints them', () => {
+  assert.deepStrictEqual(parse({ type: 'user', message: { role: 'user', content: '<local-command-stdout>Login successful. Remote Control disconnected.</local-command-stdout>' } }), [{ type: 'note', ts: null, kind: 'sub', text: 'Login successful. Remote Control disconnected.' }]);
+  assert.strictEqual(parse({ type: 'user', message: { role: 'user', content: '<local-command-stdout></local-command-stdout>' } }), null);
+  const note = '<task-notification>\n<task-type>artifact-watch-lifecycle</task-type>\n<summary>Stopped watching 1 artifact watch (the signed-in account changed)</summary>\n<event>Those watches…</event>\n</task-notification>';
+  assert.deepStrictEqual(parse({ type: 'attachment', attachment: { type: 'queued_command', prompt: note } }), [{ type: 'note', ts: null, text: 'Stopped watching 1 artifact watch (the signed-in account changed)', mid: true }]);
+  assert.deepStrictEqual(parse({ type: 'attachment', attachment: { type: 'skill_listing', skillCount: 14, isInitial: false } }), [{ type: 'note', ts: null, kind: 'sub', text: '14 skills available' }]);
+  assert.strictEqual(parse({ type: 'attachment', attachment: { type: 'skill_listing', skillCount: 87, isInitial: true } }), null);
+});

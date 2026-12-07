@@ -38,9 +38,18 @@ function toolArgs(name, inp) {
   return o;
 }
 
+// A local command's output ("⎿ Login successful…"), its colour codes removed: a sub-line under the command.
+// null when empty, undefined when it isn't one.
+function stdoutNote(content, ts) {
+  const out = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/.exec(content); if (!out) return undefined;
+  const t = out[1].replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').replace(/[ \t]+$/gm, '').trim(); // /context and friends colour their output
+  return t ? [{ type: 'note', ts, kind: 'sub', text: cap(t, 2000) }] : null;
+}
+
 // A user turn: slash commands become one /name line, an interrupt its own marker, pasted images ride along as data URLs.
 function promptEvents(ts, blocks, isSystemMessage) {
   const txt = blocks.filter(b => b.type === 'text').map(b => b.text || '').join('').trim();
+  if (/^<local-command-std(?:out|err)>/.test(txt)) return stdoutNote(txt, ts); // /login writes its output as a user record
   const cmd = /^<command-name>\/?([^<]+)<\/command-name>/.exec(txt) || /<command-name>\/?([^<]+)<\/command-name>/.exec(txt);
   if (cmd) { const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(txt); return [{ type: 'command', ts, text: '/' + cmd[1].trim() + (args && args[1].trim() ? ' ' + cap(args[1].trim(), 2000) : '') }]; }
   if (/^\[Request interrupted by user/.test(txt)) return [{ type: 'interrupt', ts }];
@@ -49,7 +58,7 @@ function promptEvents(ts, blocks, isSystemMessage) {
   const cut = /^(.*?) and your session was cut off, so it was resumed/.exec(txt);
   if (cut) return [{ type: 'resumed', ts, text: cut[1] }];
   // A background shell or agent finished: the CLI tells the model with a <task-notification>.
-  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt), evt = /<event>([\s\S]*?)<\/event>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(bgNoteText(sm[1].trim(), evt && evt[1]), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : null; } // <summary>: the line the CLI prints; own: an agent that stopped with its own shells still going
+  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt), evt = /<event>([\s\S]*?)<\/event>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(bgNoteText(sm[1].trim(), evt && evt[1]), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : sm && sm[1].trim() ? [{ type: 'note', ts, text: cap(sm[1].trim(), 2000) }] : null; } // <summary>: the line the CLI prints (an id-less notice, "Stopped watching 1 artifact watch…", is a plain ● line); own: an agent that stopped with its own shells still going
   if (isSystemMessage(txt)) return null;
   // Another Claude session's message ("Another Claude session sent a message: <teammate-message …>"): a note from it.
   const tm = /<teammate-message\b([^>]*)>([\s\S]*?)(?:<\/teammate-message>|$)/.exec(txt);
@@ -154,8 +163,7 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
     if (r.type === 'system' && r.subtype === 'compact_boundary') return [{ type: 'compact', ts }];
     // A local command (/rename, /resume…): the CLI prints its line and, under it, its output ("⎿ Session renamed to: x").
     if (r.type === 'system' && r.subtype === 'local_command' && typeof r.content === 'string') {
-      const out = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/.exec(r.content);
-      if (out) { const t = out[1].replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').replace(/[ \t]+$/gm, '').trim(); return t ? [{ type: 'note', ts, kind: 'sub', text: cap(t, 2000) }] : null; } // /context and friends colour their output
+      const out = stdoutNote(r.content, ts); if (out !== undefined) return out;
       return promptEvents(ts, [{ type: 'text', text: r.content }], isSystemMessage);
     }
     // Lines the CLI prints between turns: its "※ recap:", a notice ("Compacted while idle…", "x is idle"), and what a
@@ -165,6 +173,8 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
     // "/remote-control is active · …": the CLI shows only the newest one, under the transcript (chat-ui keeps the last).
     if (r.type === 'system' && r.subtype === 'bridge_status' && r.content) return [{ type: 'note', ts, kind: 'bridge', text: cap(String(r.content), 400) }];
     if (r.type === 'attachment' && r.attachment?.type === 'file' && r.attachment.displayPath) { const n = r.attachment.content?.file?.numLines; return [{ type: 'note', ts, kind: 'sub', text: `Read ${r.attachment.displayPath}${n ? ` (${n} lines)` : ''}` }]; }
+    // Skills that came or changed mid-session (a new login's, a plugin's): the CLI prints "⎿ 14 skills available"; not for the first listing.
+    if (r.type === 'attachment' && r.attachment?.type === 'skill_listing' && !r.attachment.isInitial && r.attachment.skillCount > 0) { const n = r.attachment.skillCount; return [{ type: 'note', ts, kind: 'sub', text: `${n} skill${n === 1 ? '' : 's'} available` }]; }
     if (r.type === 'attachment' && r.attachment?.type === 'invoked_skills' && r.attachment.skills?.length) return [{ type: 'note', ts, kind: 'sub', text: `Skills restored (${r.attachment.skills.map(s => s.name).join(', ')})` }];
     // After a compaction, a background shell or agent still going: the CLI prints "Task "x" still running in background".
     if (r.type === 'attachment' && r.attachment?.type === 'task_status' && r.attachment.status === 'running' && r.attachment.description) return [{ type: 'note', ts, text: `Task "${cap(String(r.attachment.description), 400)}" still running in background` }];
