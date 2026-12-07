@@ -1,6 +1,17 @@
 // Run: node update-core.test.js
 const assert = require('assert');
-const { needsInstall, updateLabel, npmRewriteOnly } = require('./update-core');
+const { resolveVersionConflicts, needsInstall, updateLabel, npmRewriteOnly } = require('./update-core');
+
+// ── resolveVersionConflicts ───────────────────────────
+{
+  const c = (l, r) => `{\n  "name": "o",\n<<<<<<< HEAD\n  "version": "${l}",\n=======\n  "version": "${r}",\n>>>>>>> origin/master\n  "main": "m"\n}\n`;
+  const ok = (v) => `{\n  "name": "o",\n  "version": "${v}",\n  "main": "m"\n}\n`;
+  assert.strictEqual(resolveVersionConflicts(c('1.280.5', '1.281.2')), ok('1.281.2'));
+  assert.strictEqual(resolveVersionConflicts(c('1.280.5', '1.279.9')), ok('1.280.5'));
+  assert.strictEqual(resolveVersionConflicts(c('1.280.9', '1.280.10')), ok('1.280.10')); // numeric, not string compare
+  assert.strictEqual(resolveVersionConflicts(c('1.0.0', '2.0.0').replace(/\n/g, '\r\n')), ok('2.0.0').replace(/\n/g, '\r\n'));
+  assert.strictEqual(resolveVersionConflicts('<<<<<<< HEAD\n  "a": 1,\n=======\n  "a": 2,\n>>>>>>> x\n'), null); // a real conflict stays
+}
 
 // ── needsInstall ──────────────────────────────────────
 assert.strictEqual(needsInstall([]), false);

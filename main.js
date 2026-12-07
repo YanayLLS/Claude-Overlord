@@ -159,7 +159,7 @@ async function releaseChanges(from, to) {
 // ── Git self-update (source checkouts) ────────────────
 // Packaged builds update through electron-updater above. People who run the
 // repo directly via start.bat get nothing from that, so offer them a pull.
-const { needsInstall, npmRewriteOnly } = require('./update-core');
+const { needsInstall, npmRewriteOnly, resolveVersionConflicts } = require('./update-core');
 const { buildBehindQuery, parseBehind } = require('./pr-behind');
 const { durationStats, runningWorkflows, checksEta, checkSummary } = require('./pr-eta');
 const prGate = require('./pr-gate');
@@ -238,7 +238,19 @@ async function doGitPull() {
     send({ type: 'gitUpdateProgress', text: 'Pulling…' });
     // --autostash carries uncommitted edits (agents' work in progress) across.
     const merge = await gitCmd(['merge', '--no-edit', '--autostash', 'origin/master']);
-    if (!merge.ok) {
+    let mergeOk = merge.ok;
+    if (!mergeOk) { // a version-bump-only clash in package.json resolves itself
+      const u = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+      if (u.ok && u.out === 'package.json') {
+        const pj = path.join(APP_DIR, 'package.json');
+        const fixed = resolveVersionConflicts(fs.readFileSync(pj, 'utf8'));
+        if (fixed) {
+          fs.writeFileSync(pj, fixed);
+          mergeOk = (await gitCmd(['add', 'package.json'])).ok && (await gitCmd(['commit', '--no-edit'])).ok;
+        }
+      }
+    }
+    if (!mergeOk) {
       const conflicted = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
       await gitCmd(['merge', '--abort']); // also puts the autostash back
       return fail('Your unpushed commits conflict with this update' + (conflicted.out ? ' in ' + conflicted.out.split('\n').join(', ') : '') + '. Nothing changed.');

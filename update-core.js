@@ -19,6 +19,25 @@ function npmRewriteOnly(file, headText, workText) {
   catch { return false; }
 }
 
+// Every commit bumps package.json "version", so unpushed commits always clash
+// with master on that one line. Resolve such hunks to the higher version;
+// null when any other conflict remains (then the merge is aborted).
+function resolveVersionConflicts(text) {
+  const lines = String(text).split('\n');
+  const ver = /^(\s*"version":\s*")([^"]+)("[^\n]*)$/;
+  const num = (v) => v.split('.').map(Number);
+  const higher = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? a : b; return a; };
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('<<<<<<<')) { out.push(lines[i]); continue; }
+    const a = (lines[i + 1] || '').match(ver), b = (lines[i + 3] || '').match(ver);
+    if (!a || !b || !/^=======/.test(lines[i + 2]) || !/^>>>>>>>/.test(lines[i + 4] || '')) return null;
+    out.push(a[1] + higher(a[2], b[2]) + a[3]);
+    i += 4;
+  }
+  return out.join('\n');
+}
+
 // Button label. Null means show nothing at all.
 function updateLabel(behind) {
   const n = Number(behind) || 0;
@@ -27,5 +46,5 @@ function updateLabel(behind) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { needsInstall, updateLabel, npmRewriteOnly };
+  module.exports = { resolveVersionConflicts, needsInstall, updateLabel, npmRewriteOnly };
 }
