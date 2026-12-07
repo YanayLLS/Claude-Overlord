@@ -1878,7 +1878,7 @@
     else if (c.kind === 'file') api.send({ type: 'docOpenWith', path: c.path });
   }
 
-  // An image full size over the app; a click or Esc closes it.
+  // An image full size over the app; a click beside it or Esc closes it. Zoom and pan: image-zoom.js.
   // Full size; ← / → (and ↑ / ↓) go to the chat's previous / next picture. A picture the gallery doesn't hold (one named
   // in a reply's text, a box attachment) steps through the ones on screen.
   function lightbox(src, scope) {
@@ -1894,8 +1894,10 @@
       for (const x of [list[k - 1], list[k + 1]]) if (x) new Image().src = x; // the next step is already loaded
     };
     const close = () => { d.remove(); document.removeEventListener('keydown', key, true); };
+    const zoom = imageZoom(d);
     const key = (e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
+      if (zoom.key(e)) return;
+      if(e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
       else if (/^Arrow(Left|Up)$/.test(e.key)) { e.stopPropagation(); e.preventDefault(); show(k - 1); }
       else if (/^Arrow(Right|Down)$/.test(e.key)) { e.stopPropagation(); e.preventDefault(); show(k + 1); }
       else if (e.key === 'Home' || e.key === 'End') { e.stopPropagation(); e.preventDefault(); show(e.key === 'Home' ? 0 : list.length - 1); }

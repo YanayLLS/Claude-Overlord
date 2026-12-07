@@ -1680,6 +1680,7 @@ button:focus-visible { outline-offset:0; }
 <!-- md-bundle.js (marked + highlight.js + DOMPurify, 223 KB) loads the first time docs-ui renders a document (loadMd) -->
 <script src="./docs-core.js"></script>
 <script src="./docs-ui.js"></script>
+<script src="./image-zoom.js"></script>
 <script src="./chat-core.js"></script>
 <script src="./chat-ui.js"></script>
 <script src="./chat-composer.js"></script>
@@ -7621,7 +7622,8 @@ let questOpen = null; // { id, task, base, body, error }
 function copyLink(url) { try { navigator.clipboard.writeText(url).then(() => showToast('Link copied'), () => showToast('Could not copy')); } catch { showToast('Could not copy'); } }
 function openQuest(task, base) { questOpen = { id: task.id, task, base: base || null, body: null, error: null, comments: null, commentsError: null, replyTo: null, draft: '' }; if (!questLogOpen) toggleQuestLog(true); else renderQuestLog(); renderQuest(); api.send({ type: 'clickupTask', id: task.id }); api.send({ type: 'clickupComments', id: task.id }); if (!questMembers) api.send({ type: 'clickupMembers' }); if (task.list && task.list.id && !questStatuses[task.list.id]) api.send({ type: 'clickupStatuses', listId: task.list.id }); }
 function closeQuest() { toggleQuestLog(false); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (questView) closeQuestView(); else if (questLogOpen) toggleQuestLog(false); } else if (questView && e.key === 'ArrowLeft') questViewStep(-1); else if (questView && e.key === 'ArrowRight') questViewStep(1); });
+const questZoom = imageZoom(document.getElementById('quest-view'));
+document.addEventListener('keydown', e => { if (questView && questZoom.key(e)) return; if (e.key === 'Escape') { if (questView) closeQuestView(); else if (questLogOpen) toggleQuestLog(false); } else if (questView && e.key === 'ArrowLeft') questViewStep(-1); else if (questView && e.key === 'ArrowRight') questViewStep(1); });
 // What an attachment is, from any evidence ClickUp gives: MIME, extension field, or the name or URL itself.
 const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|tiff?)(\?|#|$)/i, VID_EXT = /\.(mp4|webm|mov|m4v|ogv|mkv)(\?|#|$)/i;
 const questKind = a => { const mime = String(a.mime || ''), ext = String(a.ext || '').toLowerCase(); if (/^image\//.test(mime) || /^(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|tiff?)$/.test(ext) || IMG_EXT.test(a.title || '') || IMG_EXT.test(a.url || '')) return 'image'; if (/^video\//.test(mime) || /^(mp4|webm|mov|m4v|ogv|mkv)$/.test(ext) || VID_EXT.test(a.title || '') || VID_EXT.test(a.url || '')) return 'video'; return 'file'; };
