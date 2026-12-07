@@ -3349,10 +3349,21 @@ function showEffortMenu(e, id) {
   showServerMenu(e, items);
 }
 function setEffort(id, level) {
-  const a = agents.get(id);
-  if (a && a.status === 'active') { showToast('Agent must be idle to change effort'); return; }
   agentEffort.set(id, level);
-  api.send({ type: 'termInput', id, data: '/effort ' + level + '\r' });
+  sendWhenIdle(id, 'effort', '/effort ' + level);
+}
+// A busy agent gets the command the moment its turn ends; a later pick of the same kind replaces it.
+const pendingCmds = new Map(); // agent id -> { model?, effort? }
+function sendWhenIdle(id, kind, cmd) {
+  if (agents.get(id)?.status !== 'active') { api.send({ type: 'termInput', id, data: cmd + '\r' }); return; }
+  pendingCmds.set(id, { ...pendingCmds.get(id), [kind]: cmd });
+  showToast(cmd + ' — runs when idle');
+}
+function flushPendingCmds(id) {
+  const p = pendingCmds.get(id);
+  if (!p) return;
+  pendingCmds.delete(id);
+  for (const cmd of Object.values(p)) api.send({ type: 'termInput', id, data: cmd + '\r' });
 }
 
 function openFolder(p) { api.send({ type: 'openFolder', path: p }); }
@@ -4952,7 +4963,7 @@ function handleAgentMsg(msg) {
       const closedCwd = agents.get(msg.id)?.cwd || '(unknown)';
       agents.delete(msg.id); destroyXterm(msg.id);
       refreshArchiveModal(closedCwd);
-      lastTermDataAt.delete(msg.id); agentEffort.delete(msg.id); _worldIdleSince.delete(msg.id); lastStatsKey.delete(msg.id); pastedImages.delete(msg.id); { const dt = _doneTimers.get(msg.id); if (dt) { clearTimeout(dt); _doneTimers.delete(msg.id); } } // per-agent bookkeeping goes with the agent
+      lastTermDataAt.delete(msg.id); agentEffort.delete(msg.id); _worldIdleSince.delete(msg.id); lastStatsKey.delete(msg.id); pendingCmds.delete(msg.id); pastedImages.delete(msg.id); { const dt = _doneTimers.get(msg.id); if (dt) { clearTimeout(dt); _doneTimers.delete(msg.id); } } // per-agent bookkeeping goes with the agent
       if (selectedId === msg.id) {
         // Auto-select next agent if available, otherwise close terminal
         const remaining = [...agents.entries()].filter(([, x]) => !x.archived).map(([i]) => i);
@@ -4979,6 +4990,7 @@ function handleAgentMsg(msg) {
         if (msg.status === 'active' && was !== 'active') a.activeAt = Date.now();
         // Finished while you were looking elsewhere: a dot on its card until you open it, and (in the Chat view) a toast that jumps there.
         if (msg.status === 'waiting' && was === 'active' && msg.id !== selectedId) { a.unread = true; if (termTab === 'conversation' && !worldView) chatUi.maybeDone(msg.id); } // in the agent list, and only once it has really finished
+        if (msg.status !== 'active') flushPendingCmds(msg.id);
         if (msg.status === 'waiting') {
           a.activeAt = null; a.tools.clear(); a.subTools.clear(); a.spinnerText = '';
         }
