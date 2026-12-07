@@ -1,26 +1,6 @@
 // Run: node update-core.test.js
 const assert = require('assert');
-const { hasTrackedChanges, pullBlocker, needsInstall, updateLabel, npmRewriteOnly } = require('./update-core');
-
-// ── hasTrackedChanges ─────────────────────────────────
-assert.strictEqual(hasTrackedChanges(''), false);
-assert.strictEqual(hasTrackedChanges(null), false);
-assert.strictEqual(hasTrackedChanges('?? scratch.txt\n?? node_modules/\n'), false); // untracked only
-assert.strictEqual(hasTrackedChanges(' M main.js\n'), true);
-assert.strictEqual(hasTrackedChanges('M  index.html\n?? junk\n'), true);
-assert.strictEqual(hasTrackedChanges('D  gone.js'), true);
-assert.strictEqual(hasTrackedChanges('A  new.js'), true);
-// a filename that merely starts with ? is not an untracked marker
-assert.strictEqual(hasTrackedChanges(' M ??weird.js'), true);
-
-// ── pullBlocker ───────────────────────────────────────
-assert.strictEqual(pullBlocker({ porcelain: '', ahead: 0 }), null);
-assert.strictEqual(pullBlocker({ porcelain: '?? tmp.log\n', ahead: 0 }), null); // untracked is fine
-assert.strictEqual(pullBlocker({ porcelain: ' M main.js', ahead: 0 }), null); // ff-only keeps local edits
-assert.match(pullBlocker({ porcelain: '', ahead: 2 }), /2 unpushed commits/);
-assert.match(pullBlocker({ porcelain: '', ahead: 1 }), /1 unpushed commit\b/);
-// dirty wins over ahead — it's the one that loses work
-assert.match(pullBlocker({ porcelain: ' M x.js', ahead: 3 }), /3 unpushed/);
+const { needsInstall, updateLabel, npmRewriteOnly } = require('./update-core');
 
 // ── needsInstall ──────────────────────────────────────
 assert.strictEqual(needsInstall([]), false);

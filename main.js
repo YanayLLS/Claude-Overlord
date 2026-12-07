@@ -159,7 +159,7 @@ async function releaseChanges(from, to) {
 // ── Git self-update (source checkouts) ────────────────
 // Packaged builds update through electron-updater above. People who run the
 // repo directly via start.bat get nothing from that, so offer them a pull.
-const { pullBlocker, needsInstall, npmRewriteOnly } = require('./update-core');
+const { needsInstall, npmRewriteOnly } = require('./update-core');
 const { buildBehindQuery, parseBehind } = require('./pr-behind');
 const { durationStats, runningWorkflows, checksEta, checkSummary } = require('./pr-eta');
 const prGate = require('./pr-gate');
@@ -230,20 +230,20 @@ async function doGitPull() {
       let work = ''; try { work = fs.readFileSync(path.join(APP_DIR, f), 'utf8'); } catch {}
       if (head.ok && npmRewriteOnly(f, head.out, work)) await gitCmd(['checkout', 'HEAD', '--', f]);
     }
-    const status = await gitCmd(['status', '--porcelain']);
-    if (!status.ok) return fail('Could not read git status: ' + status.err);
-    const ahead = await gitCmd(['rev-list', '--count', 'origin/master..HEAD']);
-    const blocked = pullBlocker({ porcelain: status.out, ahead: Number(ahead.out) || 0 });
-    if (blocked) return fail(blocked);
-
+    // Uncommitted edits and unpushed commits don't block. git merge keeps local
+    // edits and refuses up front (touching nothing) when an incoming commit
+    // changes an edited file. Unpushed commits get a merge commit; a conflict
+    // is aborted, so the tree is never left with conflict markers.
     const before = await gitCmd(['rev-parse', 'HEAD']);
     send({ type: 'gitUpdateProgress', text: 'Pulling…' });
-    const merge = await gitCmd(['merge', '--ff-only', 'origin/master']);
+    const merge = await gitCmd(['merge', '--no-edit', 'origin/master']);
     if (!merge.ok) {
       const out = merge.err + '\n' + merge.out;
       const clash = /would be overwritten/.test(out) && out.match(/^\t\S.*$/gm);
       if (clash) return fail('Your uncommitted edits to ' + clash.map(s => s.trim()).join(', ') + ' clash with this update. Commit them, then update.');
-      return fail('Pull failed (not a fast-forward). Resolve it manually:\n' + (merge.err || merge.out).slice(0, 300));
+      const conflicted = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+      await gitCmd(['merge', '--abort']);
+      return fail('Your unpushed commits conflict with this update' + (conflicted.out ? ' in ' + conflicted.out.split('\n').join(', ') : '') + '. Nothing changed.');
     }
     const after = await gitCmd(['rev-parse', 'HEAD']);
     if (before.out === after.out) return fail('Already up to date.');
