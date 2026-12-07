@@ -529,6 +529,14 @@ function bgEnded(evs, doneBy) {
   }
   return ended;
 }
+// Background agents that stopped with only their own shells still going (their last notice says so), after index cut:
+// the CLI counts each one's shell in the turn line ("· 2 shells still running"), not as a running agent.
+function ownShellAgents(evs, cut = -1) {
+  const last = new Map();
+  evs.forEach((e, k) => { if (k > cut && e.type === 'bgdone') last.set(e.taskId, !!e.own); });
+  let n = 0; for (const v of last.values()) if (v) n++;
+  return n;
+}
 function compactRun(evs, i) {
   const fold = [], keep = [];
   for (let j = i + 1; j < evs.length && (evs[j].type === 'note' || evs[j].type === 'mode'); j++) if (evs[j].type === 'note') (evs[j].kind === 'sub' ? fold : keep).push(j);
@@ -573,4 +581,4 @@ function transcriptKind(head) {
   return turns.some(l => l.includes('"entrypoint":"sdk-')) ? 'headless' : 'chat';
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { transcriptKind, optLine, multiFreeRow, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };
+if (typeof module !== 'undefined' && module.exports) module.exports = { transcriptKind, optLine, multiFreeRow, runsAtOnce, turnOutTokens, bgEnded, ownShellAgents, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };

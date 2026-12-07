@@ -243,3 +243,28 @@ test('a live spinner with "thought for 1s" in its parens is not a finished turn'
   assert.strictEqual(spinnerDone('Cogitated for 3m 13s · done 10:44 PM'), true);
   assert.strictEqual(spinnerDone('Sautéed for 36s'), true);
 });
+
+test('a SendUserFile call carries its files and caption, so the chat can show its pictures', () => {
+  const [ev] = parse({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'SendUserFile', input: { files: ['D:\w\a.png', { path: 'b.jpg' }, 7], caption: 'New look' } }] } });
+  assert.deepStrictEqual(ev.args.files, ['D:\w\a.png', 'b.jpg']);
+  assert.strictEqual(ev.args.caption, 'New look');
+});
+
+test('a call that returned a picture says so; a small one rides along for the row thumbnail', () => {
+  const [ev] = parse({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' } }] }] } });
+  assert.strictEqual(ev.img, 1);
+  assert.deepStrictEqual(ev.imgs, ['data:image/jpeg;base64,AAAA']);
+  const [big] = parse({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't4', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(200000) } }] }] } });
+  assert.strictEqual(big.img, 1);
+  assert.strictEqual(big.imgs, undefined);
+});
+
+test('task-notification of an agent stopped with its own background work is marked own', () => {
+  const r = { type: 'user', message: { content: '<task-notification><task-id>a1</task-id><status>completed</status><summary>Agent "W" is waiting on its own background work</summary><note>This agent stopped with background work of its own still running.</note></task-notification>' } };
+  assert.strictEqual(parse(r)[0].own, true);
+});
+
+test('a Monitor event notice shows the event line, then the watch name, like the CLI', () => {
+  const r = { type: 'user', message: { content: '<task-notification>\n<task-id>m9</task-id>\n<summary>Monitor event: "suite (rerun)"</summary>\n<event>ok   pause        speed 100  black 704 ms</event>\nIf this event is something the user would act on now, send a PushNotification.\n</task-notification>' } };
+  assert.deepStrictEqual(parse(r), [{ type: 'bgdone', ts: null, taskId: 'm9', status: '', text: 'Monitor event: ok pause speed 100 black 704 ms · suite (rerun)' }]);
+});

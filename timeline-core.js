@@ -1,12 +1,18 @@
 // Transcript (.jsonl) lines → the events the Chat view and world mode's Conversation tab draw.
 // Pure: main.js passes its tool labeller (fmtTool) and its system-message test.
-const TL_TEXT_MAX = 20000, TL_OUT_MAX = 4000, TL_DIFF_MAX = 6000, TL_IMG_MAX = 400000, TL_VIS_MAX = 200000;
+const TL_TEXT_MAX = 20000, TL_OUT_MAX = 4000, TL_DIFF_MAX = 6000, TL_IMG_MAX = 400000, TL_VIS_MAX = 200000, TL_THUMB_MAX = 150000;
 const cap = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
 // A command's output keeps its end too: a failing test run or a build says what happened last.
 const capEnds = (t, n) => t.length > n ? t.slice(0, n * 0.4) + '\n…\n' + t.slice(-n * 0.6) : t;
 
 // What the Chat view shows for a call besides fmtTool's label: its target, a command, an edit's before/after.
 const ARG_KEYS = ['file_path', 'notebook_path', 'command', 'description', 'pattern', 'path', 'glob', 'url', 'query', 'subagent_type', 'skill'];
+// A Monitor event's notice: the CLI prints the event's line itself, then the watch's name ("Monitor event: ok … · name"),
+// not the bare summary 'Monitor event: "name"'.
+function bgNoteText(summary, event) {
+  const ev = (event || '').replace(/\s+/g, ' ').trim(), m = /^Monitor event: "([\s\S]*)"$/.exec(summary);
+  return ev && m ? `Monitor event: ${ev} · ${m[1]}` : summary;
+}
 function toolArgs(name, inp) {
   const o = {};
   for (const k of ARG_KEYS) if (typeof inp[k] === 'string') o[k] = cap(inp[k], 2000);
@@ -22,6 +28,12 @@ function toolArgs(name, inp) {
   else if ((name === 'Agent' || name === 'Task') && typeof inp.prompt === 'string') o.prompt = cap(inp.prompt, TL_TEXT_MAX);
   // An inline visual (mcp show_visual): the chat draws its HTML, so it survives whole up to TL_VIS_MAX per variant.
   else if (/(^|__)show_visual$/.test(name || '')) { if (typeof inp.title === 'string') o.title = cap(inp.title, 200); if (typeof inp.html === 'string') o.html = cap(inp.html, TL_VIS_MAX); if (Array.isArray(inp.variants)) o.variants = inp.variants.slice(0, 12).filter(v => v && typeof v === 'object').map(v => ({ label: cap(String(v.label || ''), 60), html: cap(String(v.html || ''), TL_VIS_MAX) })); }
+  // Files an agent puts in front of you (SendUserFile): the chat shows its pictures in the thread, as the Claude app does.
+  else if (name === 'SendUserFile') {
+    const fs = (Array.isArray(inp.files) ? inp.files : [inp.file || inp.file_path || inp.path]).map(f => typeof f === 'string' ? f : f && typeof f === 'object' ? (f.path || f.file_path || '') : '').filter(Boolean);
+    o.files = fs.slice(0, 24).map(f => cap(f, 1000));
+    if (typeof inp.caption === 'string') o.caption = cap(inp.caption, 4000);
+  }
   else if (name === 'TodoWrite' && Array.isArray(inp.todos)) o.todos = inp.todos.map(t => ({ text: cap(String(t.content || ''), 300), status: t.status }));
   return o;
 }
@@ -37,7 +49,7 @@ function promptEvents(ts, blocks, isSystemMessage) {
   const cut = /^(.*?) and your session was cut off, so it was resumed/.exec(txt);
   if (cut) return [{ type: 'resumed', ts, text: cut[1] }];
   // A background shell or agent finished: the CLI tells the model with a <task-notification>.
-  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(sm[1].trim(), 2000) }) }] : null; } // <summary>: the line the CLI prints
+  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt), evt = /<event>([\s\S]*?)<\/event>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(bgNoteText(sm[1].trim(), evt && evt[1]), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : null; } // <summary>: the line the CLI prints; own: an agent that stopped with its own shells still going
   if (isSystemMessage(txt)) return null;
   // Another Claude session's message ("Another Claude session sent a message: <teammate-message …>"): a note from it.
   const tm = /<teammate-message\b([^>]*)>([\s\S]*?)(?:<\/teammate-message>|$)/.exec(txt);
@@ -94,6 +106,14 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
             if (b.type === 'tool_result' && b.tool_use_id) {
               const out = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.filter(x => x.type === 'text').map(x => x.text || '').join('\n') : '';
               const ev = { type: 'tool_done', ts, toolId: b.tool_use_id, text: capEnds(out, TL_OUT_MAX), err: !!b.is_error };
+              // Pictures a call returned (a Read of a .png, a screenshot): the chat shows them small on the call's row, as the
+              // Claude app does. A Read's comes from its file; a small one rides along for calls without a file (screenshots).
+              const ims = Array.isArray(b.content) ? b.content.filter(x => x && x.type === 'image' && x.source) : [];
+              if (ims.length) {
+                ev.img = ims.length;
+                const small = ims.filter(x => x.source.type === 'base64' && (x.source.data || '').length <= TL_THUMB_MAX).slice(0, 3).map(x => `data:${x.source.media_type || 'image/png'};base64,${x.source.data}`);
+                if (small.length) ev.imgs = small;
+              }
               // A background shell (started there, or moved there when it hit its timeout): its task id and output file.
               const bg = /(?:running in background with ID: |moved to the background \(ID: )(\w+)\)?\. Output is being written to: (.+?\.output)/.exec(out);
               if (bg) { ev.bgId = bg[1]; ev.bgOut = bg[2]; }
