@@ -6737,6 +6737,17 @@ function apiHost() {
     prFix: (pr) => prClaimsApi.fix(pr), prHide: ({ pr, how, undo, hours }) => prClaimsApi.hide(pr, how, undo, hours),
     accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null, signedIn: x.label === d.activeLabel ? !!getApiKey() : !acctCore.needsSignIn(d, x) })) }; },
     agentAccount: (id, label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); handleIpc({ type: 'setAgentAccount', id, label }); return { account: agents.get(id).account || null }; },
+    accountToken: async (want) => {
+      const t = loadAccounts().accounts.find(x => x.label.toLowerCase() === want.toLowerCase() || (x.email || '').toLowerCase() === want.toLowerCase());
+      if (!t) throw new ApiError(404, `no saved login ${want}`);
+      const now = () => Date.now(), get = () => findAccount(loadAccounts(), t.label);
+      if (!acctCore.validToken(get()?.credentials?.claudeAiOauth, now()) && get()?.credentials?.claudeAiOauth?.refreshToken) await mintPinned(t.label).catch(() => {});
+      const o = get()?.credentials?.claudeAiOauth, full = acctCore.validToken(o, now());
+      if (full) return { label: t.label, token: full, expiresAt: o.expiresAt };
+      const a = get()?.agentToken, long = acctCore.validToken(a, now());
+      if (long) return { label: t.label, token: long, expiresAt: a.expiresAt || null };
+      throw new ApiError(409, `${t.label} needs a new sign-in in Overlord's account menu`);
+    },
     accountSwitch: async (label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); await switchAccount(label); return { main: loadAccounts().activeLabel }; },
     prWatch: () => { const c = settings.prSettings || {}; return { enabled: !!c.enabled, repos: [...(c.repos || [])], locked: releases.releaseRepos() }; },
     setPrWatch: ({ enabled, repos }) => savePrSettings({ ...(settings.prSettings || {}), enabled, repos }),

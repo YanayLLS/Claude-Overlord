@@ -183,6 +183,12 @@ test('account_list / account_switch reach the host', async () => {
   assert.deepStrictEqual(calls, ['b']);
 });
 
+test('account_token hands a saved login token to a local app', async () => {
+  const api = createApi(fakeHost({ accountToken: async (l) => ({ label: l, token: 't', expiresAt: 5 }) }));
+  assert.deepStrictEqual(await api.call('account_token', { label: 'b' }), { label: 'b', token: 't', expiresAt: 5 });
+  await assert.rejects(api.call('account_token', {}), { status: 400 });
+});
+
 test('agent_account pins one agent through the host', async () => {
   const calls = [];
   const api = createApi(fakeHost({ agentAccount: (id, l) => (calls.push([id, l]), { account: l }) }));
