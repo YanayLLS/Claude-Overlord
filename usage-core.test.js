@@ -33,6 +33,18 @@ const { parseModelWeekly, parseOauthUsage, modelLabel, carryModelWeekly } = requ
   assert.ok(!usageChartSvg([{ t: 1000, h: 5 }], 'w', 0, 1).includes('uc-line')); // no data for that meter
 }
 
+// ── week chart: day names sit on calendar days (not on 24h slots counted from the reset hour)
+{
+  const { usageChartSvg } = require('./usage-core');
+  const start = new Date(2026, 11, 3, 9).getTime(), end = new Date(2026, 11, 10, 9).getTime(); // Thu 09:00 → Thu 09:00
+  const svg = usageChartSvg([], 'w', start, end, 280, 110);
+  const x = t => (30 + (t - start) / (end - start) * 242).toFixed(1);
+  assert.ok(svg.includes(`x="${x(new Date(2026, 11, 8, 12).getTime())}" y="105" text-anchor="middle" class="uc-axis">Tue<`));
+  const mid = x(new Date(2026, 11, 8).getTime());
+  assert.ok(svg.includes(`<line x1="${mid}" x2="${mid}"`));              // Mon | Tue boundary
+  assert.strictEqual((svg.match(/>Thu</g) || []).length, 1);             // the 9h tail has no room for a name
+}
+
 // ── usageWindows: one window per reset seen, final reading each, current one last
 {
   const { usageWindows } = require('./usage-core');

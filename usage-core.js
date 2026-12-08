@@ -198,8 +198,13 @@ function usageChartSvg(points, key, start, end, W = 280, H = 110) {
   }
   if (end - start > 86400000) {
     const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    for (let t = start; t < end; t += 86400000) {
-      s += `<text x="${f(x(t + 43200000))}" y="${H - 5}" text-anchor="middle" class="uc-axis">${DAYS[new Date(t + 43200000).getDay()]}</text>`;
+    // Calendar days, split at midnight: the window itself starts at the reset hour.
+    for (let t = start, next; t < end; t = next) {
+      const d = new Date(t);
+      next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      const stop = Math.min(next, end);
+      if (next < end) s += `<line x1="${f(x(next))}" x2="${f(x(next))}" y1="${T}" y2="${T + ph}" class="uc-grid"/>`;
+      if (stop - t >= 43200000) s += `<text x="${f(x((t + stop) / 2))}" y="${H - 5}" text-anchor="middle" class="uc-axis">${DAYS[d.getDay()]}</text>`;
     }
   } else {
     for (let t = Math.ceil(start / 3600000) * 3600000; t < end; t += 3600000) {
