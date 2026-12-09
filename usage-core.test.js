@@ -196,3 +196,22 @@ console.log('ok — all usage-core checks passed');
   assert.strictEqual(pickSwitchTarget({ hourly: 1, weekly: 99 }, [b]), 'b'); // weekly counts too
   assert.strictEqual(pickSwitchTarget(full, [{ label: 'd', usage: { hourly: 10, weekly: 99.5 } }, { label: 'e', usage: null }]), null); // nowhere better
 }
+
+// per-agent share of a meter, across login switches
+{
+  const { ranOnActive, agentShares, fmtShare } = require('./usage-core');
+  const log = [{ t: 100, l: 'A' }, { t: 200, l: 'B' }];
+  assert.strictEqual(ranOnActive(log, null, 50, 'A'), true);   // before the log: earliest login
+  assert.strictEqual(ranOnActive(log, null, 150, 'A'), true);
+  assert.strictEqual(ranOnActive(log, null, 250, 'A'), false); // moved to B: its spend is B's
+  assert.strictEqual(ranOnActive(log, null, 250, 'B'), true);
+  assert.strictEqual(ranOnActive([], 'B', 250, 'A'), false);   // no log: pinned login
+  assert.strictEqual(ranOnActive([], null, 250, 'A'), true);   // unpinned, unknown: the active one
+  assert.strictEqual(ranOnActive([{ t: 1, l: null }], null, 5, 'A'), true); // unsaved main login
+  assert.deepStrictEqual(agentShares(new Map([['1', 3], ['2', 1], ['', 4]]), 40), { 1: 15, 2: 5, '': 20 });
+  assert.deepStrictEqual(agentShares(new Map(), 40), {});
+  assert.deepStrictEqual(agentShares(new Map([['1', 1]]), 0), {});
+  assert.strictEqual(fmtShare(0.05), '0.05%'); assert.strictEqual(fmtShare(0.001), '<0.01%');
+  assert.strictEqual(fmtShare(3.14), '3.1%'); assert.strictEqual(fmtShare(42.4), '42%');
+  console.log('usage shares ok');
+}

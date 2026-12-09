@@ -731,6 +731,7 @@ img.zoomable.panning { cursor: grabbing; }
 :root body #term.peek > #term-peek-x { display: block; position: absolute; top: 24px; right: 28px; z-index: 8; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.45); color: #fff; font: 600 16px/1 var(--ui-font); cursor: pointer; }
 :root body #chat-chips .chip.name { font-family: 'Geist Mono', monospace; font-size: 12px; color: var(--dim); }
 :root body #chat-chips .chip.name:hover { color: var(--text); }
+:root body #chat-chips .chip.use { font-variant-numeric: tabular-nums; color: var(--dim); }
 :root body #chat-chips .chip.acct { padding: 0 5px; }
 :root body :is(#chat-chips, #chat-acct-menu) .av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 50%; font: 600 11px/1 Geist, sans-serif; font-style: normal; color: #fff; background: hsl(var(--h) 55% 45%); }
 :root body #chat-chips .chip.acct.moving .av { box-shadow: 0 0 0 2px var(--yellow); }

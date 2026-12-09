@@ -114,6 +114,29 @@ function sumCost(start, end, model) {
   return usd;
 }
 
+// Session id a transcript path belongs to: <sid>.jsonl, or the <sid> folder holding its subagents' files.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function sidOf(p) {
+  const parts = p.split(/[\\/]/);
+  for (let i = parts.length - 1; i >= 0; i--) { const s = parts[i].replace(/\.jsonl$/, ''); if (UUID.test(s)) return s; }
+  return '';
+}
+
+// Like sumCost, split by keyFn(sessionId, t) -> string key (null = skip the row). Returns Map key -> $.
+function sumCostBy(start, end, model, keyFn) {
+  const seen = new Set(), out = new Map();
+  for (const [p, rec] of files) {
+    const sid = sidOf(p);
+    for (const r of rec.rows) {
+      if (r.t < start || r.t > end || (model && !r.m.includes(model)) || seen.has(r.k)) continue;
+      seen.add(r.k);
+      const k = keyFn(sid, r.t);
+      if (k != null) out.set(k, (out.get(k) || 0) + r.c);
+    }
+  }
+  return out;
+}
+
 // $ per window [{ start, end, model }] over every transcript, however old, in one streaming pass.
 // For the one-time backfill of history older than KEEP_MS; keeps no rows, only the dedup keys.
 async function windowCosts(root, wins) {
@@ -132,4 +155,4 @@ async function windowCosts(root, wins) {
   return usd;
 }
 
-module.exports = { KEEP_MS, windowCosts, priceFor, usageCost, parseLine, scanCosts, sumCost, _files: files, _resetCache: () => { cacheLoaded = false; } };
+module.exports = { KEEP_MS, windowCosts, priceFor, usageCost, parseLine, scanCosts, sumCost, sumCostBy, sidOf, _files: files, _resetCache: () => { cacheLoaded = false; } };

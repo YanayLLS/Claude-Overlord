@@ -87,3 +87,12 @@ console.log('api-cost ok');
     fs.rmSync(root, { recursive: true, force: true }); console.log('api-cost cache ok');
   })().catch(e => { console.error(e); process.exit(1); }));
 }
+
+{
+  const { sidOf } = require('./api-cost');
+  const id = '0f1e2d3c-1111-4222-8333-444455556666';
+  assert.strictEqual(sidOf('C:\\p\\proj\\' + id + '.jsonl'), id);
+  assert.strictEqual(sidOf('/p/proj/' + id + '/subagents/agent-ab12.jsonl'), id); // a subagent counts for its parent session
+  assert.strictEqual(sidOf('/p/proj/other.jsonl'), '');
+  console.log('api-cost sid ok');
+}

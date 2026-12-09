@@ -405,6 +405,7 @@ html,body { width:100%; height:100%; background:var(--bg); color:var(--text); ov
 /* Middle flexible zone (status + current file) keeps the right cluster right-anchored */
 /* Right cluster — fixed-width columns so model + ctx% line up across rows */
 .agent-right { display:flex; align-items:center; gap:5px; flex-shrink:0; }
+.agent-use { font-size:10px; color:var(--subtext); font-variant-numeric:tabular-nums; flex-shrink:0; }
 .agent-model-slot { width:62px; display:flex; justify-content:flex-end; flex-shrink:0; }
 /* Fixed tail slot: ctx% normally, hover actions swap in — model chip left of it never moves */
 .agent-tail { position:relative; display:flex; align-items:center; justify-content:flex-end; flex-shrink:0; }
@@ -3640,6 +3641,7 @@ function render() {
         <span class="agent-dot"></span>
         <span class="agent-name${a.unread ? ' unread' : ''}" data-tip-overflow onmousedown="if(event.detail===2){event.preventDefault();event.stopPropagation();renameAgent(${id},this);}">${esc(title)}</span>
         <div class="agent-right" title="Context: ${a.stats?.ctxTok ? Math.round(a.stats.ctxTok / 1000) + 'K' : '0'}/${agentCtxWin / 1000}K (${ctxPct}%)">
+          ${(() => { const v = !usageView && usageShares.w?.[id]; return v > 0 ? `<span class="agent-use" title="${fmtShare(v)} of this week's limit (all of it: ${currentUsage.weekly}%)">${fmtShare(v)}</span>` : ''; })()}
           <span class="agent-model-slot">${mf ? `<span class="model-tag ${mf}"><span onclick="event.stopPropagation();showModelMenu(event,${id})" title="Change model">${mf}</span><span class="mt-chev" onclick="event.stopPropagation();showEffortMenu(event,${id})" title="Change effort level">&#9662;</span></span>` : ''}</span>
           <span class="agent-tail">
             ${a.peerPending && a.peerPending.length ? `<span title="Peer messages awaiting your approval — click to review" onclick="event.stopPropagation();openPeerApprovalModal(${id})" style="background:var(--peach);color:var(--bg);border-radius:8px;padding:0 6px;font-size:10px;font-weight:600;cursor:pointer;">&#x2709; ${a.peerPending.length}</span>` : ''}
@@ -5195,13 +5197,13 @@ function handleAgentMsg(msg) {
     case 'searchResults': renderSearchResults(msg.results, msg.query); break;
     case 'timelineEvent': handleTimelineEvent(msg); break;
     case 'usage': handleUsage(msg.usage); renderUsageModal(); break;
-    case 'usageCost': usageCost = msg.cost; scheduleRender(); renderUsageModal(); break;
+    case 'usageCost': usageCost = msg.cost; usageShares = msg.shares || {}; scheduleRender(); renderUsageModal(); break;
     case 'usageHistory': if ((msg.label || '') === (usageView || '')) handleUsageHistory(msg.points, msg.since); break;
     case 'usageStamped': if (usageModalKey) getUsageHist(0); break;
     case 'accountInfo': handleAccountInfo(msg); break;
     case 'agentAccount': { const a = agents.get(msg.id); if (a) { a.account = msg.account; refreshAgentLogin(msg.id); } break; }
     case 'agentRunAs': { const a = agents.get(msg.id); if (a) { a.runAs = msg.runAs || null; refreshAgentLogin(msg.id); } break; }
-    case 'accountUsage': otherUsage[msg.label] = msg.usage; scheduleRender(); if (msg.label === usageView) { getUsageHist(usageHistAll ? 0 : Date.now() - 8 * 86400000); renderUsageModal(); } break;
+    case 'accountUsage': otherUsage[msg.label] = msg.usage; scheduleRender(); refreshAcctPcts(); if (msg.label === usageView) { getUsageHist(usageHistAll ? 0 : Date.now() - 8 * 86400000); renderUsageModal(); } break;
     case 'accountLoginComplete': api.send({ type: 'saveAccount' }); api.send({ type: 'setupRecheck' }); break;
     case 'peersState': { peersState = msg; renderPeersSec(); if (worldView) scheduleRender(); break; }
     case 'apiState': {
@@ -5322,6 +5324,23 @@ function handleAccountInfo(msg) {
   if (selectedId != null) refreshAgentLogin(selectedId); // every unpinned chat's account chip follows the main login
 }
 
+// Weekly % chip for an account row in the account menus. Main = live usage; others fetched on open, filled on 'accountUsage'.
+function acctPctSpan(acct) {
+  const sp = document.createElement('span');
+  sp.dataset.acctPct = acct.label;
+  sp.style.cssText = 'font-size:11px;font-weight:400;color:var(--dim);flex:none;margin-left:10px;font-variant-numeric:tabular-nums;';
+  fillAcctPct(sp);
+  if (acct.label !== (_accountInfo || {}).activeLabel && acct.signedIn !== false && !(acct.label in otherUsage)) api.send({ type: 'fetchAccountUsage', label: acct.label });
+  return sp;
+}
+function fillAcctPct(sp) {
+  const label = sp.dataset.acctPct, main = label === (_accountInfo || {}).activeLabel;
+  const u = main ? currentUsage : otherUsage[label], w = u && u.weekly;
+  sp.textContent = w != null ? Math.round(w) + '%' : '';
+  sp.title = w != null ? 'Weekly usage' : '';
+}
+function refreshAcctPcts() { document.querySelectorAll('[data-acct-pct]').forEach(fillAcctPct); }
+
 // Kebab on the usage bar: whose usage it shows. Picking a login only changes the view, not the active login.
 function showUsageAcctMenu(e) {
   e.stopPropagation();
@@ -5332,8 +5351,8 @@ function showUsageAcctMenu(e) {
   for (const acct of info.accounts || []) {
     const main = acct.label === info.activeLabel, on = main ? !usageView : usageView === acct.label;
     const btn = document.createElement('button');
-    btn.textContent = (acct.email || acct.label) + (main ? ' (main)' : '');
-    btn.style.cssText = 'display:block;width:100%;text-align:left;font-family:inherit;font-size:12px;padding:5px 12px;background:none;border:none;cursor:pointer;'
+    btn.append((acct.email || acct.label) + (main ? ' (main)' : ''), acctPctSpan(acct));
+    btn.style.cssText = 'display:flex;justify-content:space-between;width:100%;text-align:left;font-family:inherit;font-size:12px;padding:5px 12px;background:none;border:none;cursor:pointer;'
       + (on ? 'color:var(--accent);font-weight:600;' : 'color:var(--text);');
     btn.onmouseenter = () => { btn.style.background = 'rgba(205,214,244,.06)'; };
     btn.onmouseleave = () => { btn.style.background = 'none'; };
@@ -5410,7 +5429,9 @@ function showAccountMenu(e) {
       x.onclick = (ev) => { ev.stopPropagation(); menu.remove(); api.send({ type: 'removeAccount', label: acct.label }); };
       tools.push(x);
     }
-    if (!row.childNodes.length) row.append(dot, name); row.append(...tools);
+    if (!row.childNodes.length) row.append(dot, name);
+    if (acct.signedIn !== false) row.append(acctPctSpan(acct));
+    row.append(...tools);
     row.addEventListener('mouseenter', () => { row.style.background = 'rgba(205,214,244,.06)'; tools.forEach(t => { t.style.opacity = '1'; }); });
     row.addEventListener('mouseleave', () => { row.style.background = 'none'; tools.forEach(t => { t.style.opacity = '0'; }); });
     if (!isActive) row.onclick = () => { menu.remove(); api.send({ type: 'switchAccount', label: acct.label }); };
@@ -5451,9 +5472,11 @@ api.send({ type: 'getAccountInfo' });
 
 // ── Usage display ─────────────────────────────────────
 let currentUsage = null;
+let usageShares = {}; // meter key -> { agentId: % of that meter it took, '': outside Overlord } for the active login (main, usage-core.js agentShares)
 let usageCost = {}; // meter key -> $ this window would cost at API list prices (main, api-cost.js)
 function handleUsage(usage) {
   currentUsage = usage;
+  if (!usage) usageShares = {}; // login switched: the old login's split says nothing about the new one
   // The bar colors each slice by burn rate, so it needs the history as fresh as the reading.
   if (!usageView) getUsageHist(usageHistAll ? 0 : Date.now() - 8 * 86400000);
   scheduleRender();
@@ -5492,9 +5515,14 @@ function usagePanelHTML(key, W, H, win) {
   const avg = before.length ? before.reduce((a, b) => a + b, 0) / before.length : null;
   const diff = cap != null && avg ? Math.round((cap / avg - 1) * 100) : null;
   const capRow = cap == null ? '' : `<div class="ut-foot" title="What a full 100% is worth at API prices: $ so far ÷ % used. Counts this machine's transcripts: use on other devices skews it, and so does using two logins in the same window."><span>100% ≈</span><span class="ut-cost">${money(cap)}${diff == null ? '' : ` <span class="ut-diff ${diff <= -10 ? 'down' : diff >= 10 ? 'up' : ''}" title="vs avg of last ${before.length} ${long ? 'week' : 'session'}${before.length > 1 ? 's' : ''} (${money(avg)})">${diff > 0 ? '▲' : diff < 0 ? '▼' : ''}${Math.abs(diff)}%</span>`}</span></div>`;
+  const sh = past || usageView ? null : usageShares[key];
+  const rows = sh ? Object.entries(sh).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([id, v]) => {
+    const ag = id === '' ? null : agents.get(+id) || agents.get(id);
+    return `<div class="ut-foot"><span>${escapeHtml(id === '' ? 'Outside Overlord' : ag ? (ag.title || ag.agentName || 'Agent') : 'Closed agent')}</span><span class="ut-cost">${fmtShare(v)}</span></div>`;
+  }).join('') : '';
   return `<div class="ut-head"><span>${escapeHtml(m.label)}${past ? ' <span class="ut-past">past</span>' : ''}</span><span class="ut-pct um-pct ${cls}">${pct == null ? '–' : pct.toFixed(1) + '%'}</span></div>`
     + usageChartSvg(usageHist, key, start, end, W, H)
-    + `<div class="ut-foot">${foot}</div>` + costRow + capRow;
+    + `<div class="ut-foot">${foot}</div>` + costRow + capRow + rows;
 }
 const usageTip = document.createElement('div');
 usageTip.id = 'usage-tip'; usageTip.setAttribute('role', 'tooltip');

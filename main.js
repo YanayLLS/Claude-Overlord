@@ -880,7 +880,7 @@ function sendFullState() {
     if (a.compacting) send({ type: 'compacting', id, active: true });
   }
   if (lastUsage) send({ type: 'usage', usage: lastUsage });
-  if (lastUsageCost) send({ type: 'usageCost', cost: lastUsageCost });
+  if (lastUsageCost) send({ type: 'usageCost', cost: lastUsageCost, shares: lastUsageShares });
   send({ type: 'accountInfo', ...getCurrentAccountInfo() });
   if (remoteServer) sendPeersState(); // only meaningful once the server picked its port
   // Replay peer messages still awaiting approval so a renderer reload keeps them visible
@@ -1637,7 +1637,7 @@ function saveState() {
     let jsonlSize = 0;
     try { jsonlSize = fs.statSync(a.jsonlFile).size; } catch {}
     const termProc = terminals.get(id);
-    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, runAs: termProc && a.runAs ? a.runAs : null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
+    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, runAs: termProc && a.runAs ? a.runAs : null, runLog: a.runLog || [], sessions: a.sessions || [], stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
   }
   const state = { agents: agentEntries, settings };
   try {
@@ -1763,6 +1763,7 @@ function restoreAgents(state) {
       promptHistory: entry.promptHistory || [], chatHides: Array.isArray(entry.chatHides) ? entry.chatHides : [], titlePending: false, createdAt: createdAt || Date.now(),
       crashCount: 0, cronCount: entry.cronCount || 0, compacting: false, orphanAlive: false, agentName: agentName, spinnerText: '',
       archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null, runAs: entry.runAs || null,
+      runLog: Array.isArray(entry.runLog) ? entry.runLog : [], sessions: Array.isArray(entry.sessions) ? entry.sessions : [], // which logins it ran on and when, every session it had: per-agent usage %
       stats: savedStats, pageUrl: entry.pageUrl || '', // the page its browser showed, reopened when you next focus it
     };
     // ponytail: one sync JSONL read per agent, only until aiTitle is in saved state
@@ -2876,6 +2877,7 @@ function reassignAgentToFile(id, newFilePath, startAt = 0) {
   // Switch to new file
   const newSessionId = path.basename(newFilePath, '.jsonl');
   for (const c of Object.values(settings.prClaims || {})) if (c.session === a.sessionId) c.session = newSessionId; // its PRs stay its own
+  if (a.sessionId) (a.sessions ||= []).push(a.sessionId); // its earlier spend stays its own
   a.sessionId = newSessionId;
   a.chatHides = []; // what the chat hid belonged to the old session
   send({ type: 'sessionChanged', id, sessionId: newSessionId }); // the page files drafts and hidden messages by session
@@ -4124,12 +4126,30 @@ function armClickupTimer() {
 let usageHeadersLogged = false; // log the rate-limit header names once, not every poll
 // Set before any programmatic quit so the close confirmation doesn't block it.
 let forceQuit = false;
-const { parseModelWeekly, parseOauthUsage, carryModelWeekly, appendUsageSample, usageMeters, stampWindowCosts, pastUnstamped } = require('./usage-core');
-const { scanCosts, sumCost, KEEP_MS: COST_KEEP_MS } = require('./api-cost');
+const { parseModelWeekly, parseOauthUsage, carryModelWeekly, appendUsageSample, usageMeters, stampWindowCosts, pastUnstamped, ranOnActive, agentShares } = require('./usage-core');
+const { scanCosts, sumCost, sumCostBy, KEEP_MS: COST_KEEP_MS } = require('./api-cost');
 // What each meter's current window would have cost at API prices, from every transcript on this machine.
 // The transcript walk (every .jsonl under ~/.claude/projects, stat'd one by one) runs at most every
 // COST_SCAN_MS; the per-meter sums from the cached rows are cheap and follow every usage poll.
 const COST_SCAN_MS = 10 * 60 * 1000;
+// Each meter's % split across agents: their $ share of the window's spend on the active login (api-cost.js rows by session).
+// Spend by an agent that ran on another login that time belongs to that login's meter, so it is left out; sessions no
+// agent of ours owns (a CLI in a terminal) go under '' and count as the active login.
+function computeAgentShares(usage, now) {
+  const bySid = new Map(), active = loadAccounts().activeLabel || null;
+  for (const a of agents.values()) for (const s of [...(a.sessions || []), a.sessionId]) if (s) bySid.set(s, a);
+  const out = {};
+  for (const m of usageMeters(usage)) {
+    const end = m.reset > now ? m.reset : now;
+    const by = sumCostBy(end - m.span, now, m.key.startsWith('m:') ? m.key.slice(2) : '', (sid, t) => {
+      const a = bySid.get(sid);
+      return !a ? '' : ranOnActive(a.runLog, a.account, t, active) ? String(a.id) : null;
+    });
+    out[m.key] = agentShares(by, m.pct);
+  }
+  return out;
+}
+let lastUsageShares = null;
 let lastUsageCost = null, costScanning = false, lastCostScanAt = 0;
 async function sendUsageCost(usage) {
   if (costScanning) return;
@@ -4143,7 +4163,8 @@ async function sendUsageCost(usage) {
       cost[m.key] = sumCost(end - m.span, now, m.key.startsWith('m:') ? m.key.slice(2) : '');
     }
     lastUsageCost = cost;
-    send({ type: 'usageCost', cost });
+    lastUsageShares = computeAgentShares(usage, now);
+    send({ type: 'usageCost', cost, shares: lastUsageShares });
     // Each window's $ rides in the history, so past weeks/sessions keep their "100% = $X" after the transcripts age out.
     stampWindowCosts(loadUsageHistory()[usageAccountKey()], usageMeters(usage), now, sumCost, now - COST_KEEP_MS);
     backfillUsageCosts();
@@ -4460,6 +4481,7 @@ function setRunAs(a, label) {
   const v = label === undefined ? null : { label };
   if (JSON.stringify(a.runAs || null) === JSON.stringify(v)) return;
   a.runAs = v; send({ type: 'agentRunAs', id: a.id, runAs: v });
+  if (v) { const log = a.runLog ||= []; if (!log.length || log[log.length - 1].l !== v.label) { log.push({ t: Date.now(), l: v.label }); if (log.length > 30) log.shift(); } } // which login each stretch of spend belongs to
 }
 // ── Agents pinned to another saved login (account-core.js) ──
 const acctCore = require('./account-core');

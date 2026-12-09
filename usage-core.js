@@ -240,6 +240,28 @@ function usageFillGradient(points, key, start, end, pct, now) {
   return stops.length ? `linear-gradient(90deg, ${stops.join(', ')})` : null;
 }
 
+// Did an agent's claude run on the active login at time t? runLog = [{ t, l }]: the login each start ran on
+// (l null = the unsaved main login, which counts as active). Before its first entry it ran on the earliest one,
+// and an agent with no log yet on its pinned login. An agent that switched logins mid-way splits cleanly at t.
+function ranOnActive(runLog, pinned, t, active) {
+  let l = runLog && runLog.length ? runLog[0].l : (pinned || null);
+  for (const e of runLog || []) { if (e.t <= t) l = e.l; else break; }
+  return l == null || l === active;
+}
+
+// One meter's pct split by $ share: { [agentId]: pct, '': what no agent of ours ran }. by = Map agentId -> $.
+// Shares of the whole window's $ times its pct, not per-poll deltas: a delta of 0.05 would round away at 0.1 resolution.
+function agentShares(by, pct) {
+  let tot = 0; for (const v of by.values()) tot += v;
+  const out = {};
+  if (!(tot > 0) || !(pct > 0)) return out;
+  for (const [k, v] of by) if (v > 0) out[k] = +(pct * v / tot).toFixed(3);
+  return out;
+}
+
+// "0.05%" for a tiny share, "<0.01%" under that, whole numbers once it is big.
+function fmtShare(v) { return v < 0.005 ? '<0.01%' : v < 1 ? v.toFixed(2) + '%' : v < 10 ? v.toFixed(1) + '%' : Math.round(v) + '%'; }
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { usagePeak, pickSwitchTarget, parseModelWeekly, parseOauthUsage, parseExtraUsage, modelLabel, carryModelWeekly, appendUsageSample, usageMeters, usageWindows, usageCapacity, pastUnstamped, stampWindowCosts, usageChartSvg, usageFillGradient, MODEL_7D_RE };
+  module.exports = { usagePeak, pickSwitchTarget, parseModelWeekly, parseOauthUsage, parseExtraUsage, modelLabel, carryModelWeekly, appendUsageSample, usageMeters, usageWindows, usageCapacity, pastUnstamped, stampWindowCosts, usageChartSvg, usageFillGradient, ranOnActive, agentShares, fmtShare, MODEL_7D_RE };
 }
