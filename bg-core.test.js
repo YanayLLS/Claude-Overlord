@@ -151,3 +151,16 @@ test('a Monitor counts like a shell: working under I AM WORKING, until its final
   applyBgRecord(t, { type: 'user', message: { content: '<task-notification>\n<task-id>m1</task-id>\n<status>completed</status>\n<summary>Monitor "x" stream ended</summary>\n</task-notification>' } });
   assert.strictEqual(t.size, 0);
 });
+
+test('agent that stopped waiting on its own shells counts like a shell once the turn is done', () => {
+  const { busyBgCount } = require('./bg-core');
+  const t = new Set();
+  applyBgRecord(t, { type: 'user', toolUseResult: { backgroundTaskId: 'b1' } });
+  applyBgRecord(t, { type: 'user', toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'a1' } });
+  assert.strictEqual(busyBgCount(t, 'Say if you want any of these.'), 1);
+  applyBgRecord(t, { type: 'queue-operation', content: note('a1', 'completed', '<note>This agent stopped with background work of its own still running.</note>') });
+  assert.deepStrictEqual([...t], ['b1', 'a1']); // still tracked: it notifies again
+  assert.strictEqual(busyBgCount(t, 'Say if you want any of these.'), 0); // CLI: "done · 2 shells still running"
+  applyBgRecord(t, { type: 'user', toolUseResult: { success: true, resumedAgentId: 'a1' } }); // woken by SendMessage: working again
+  assert.strictEqual(busyBgCount(t, 'Say if you want any of these.'), 1);
+});

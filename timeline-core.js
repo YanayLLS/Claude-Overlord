@@ -1,12 +1,18 @@
 // Transcript (.jsonl) lines → the events the Chat view and world mode's Conversation tab draw.
 // Pure: main.js passes its tool labeller (fmtTool) and its system-message test.
-const TL_TEXT_MAX = 20000, TL_OUT_MAX = 4000, TL_DIFF_MAX = 6000, TL_IMG_MAX = 400000, TL_VIS_MAX = 200000;
+const TL_TEXT_MAX = 20000, TL_OUT_MAX = 4000, TL_DIFF_MAX = 6000, TL_IMG_MAX = 400000, TL_VIS_MAX = 200000, TL_THUMB_MAX = 150000;
 const cap = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
 // A command's output keeps its end too: a failing test run or a build says what happened last.
 const capEnds = (t, n) => t.length > n ? t.slice(0, n * 0.4) + '\n…\n' + t.slice(-n * 0.6) : t;
 
 // What the Chat view shows for a call besides fmtTool's label: its target, a command, an edit's before/after.
 const ARG_KEYS = ['file_path', 'notebook_path', 'command', 'description', 'pattern', 'path', 'glob', 'url', 'query', 'subagent_type', 'skill'];
+// A Monitor event's notice: the CLI prints the event's line itself, then the watch's name ("Monitor event: ok … · name"),
+// not the bare summary 'Monitor event: "name"'.
+function bgNoteText(summary, event) {
+  const ev = (event || '').replace(/\s+/g, ' ').trim(), m = /^Monitor event: "([\s\S]*)"$/.exec(summary);
+  return ev && m ? `Monitor event: ${ev} · ${m[1]}` : summary;
+}
 function toolArgs(name, inp) {
   const o = {};
   for (const k of ARG_KEYS) if (typeof inp[k] === 'string') o[k] = cap(inp[k], 2000);
@@ -22,13 +28,28 @@ function toolArgs(name, inp) {
   else if ((name === 'Agent' || name === 'Task') && typeof inp.prompt === 'string') o.prompt = cap(inp.prompt, TL_TEXT_MAX);
   // An inline visual (mcp show_visual): the chat draws its HTML, so it survives whole up to TL_VIS_MAX per variant.
   else if (/(^|__)show_visual$/.test(name || '')) { if (typeof inp.title === 'string') o.title = cap(inp.title, 200); if (typeof inp.html === 'string') o.html = cap(inp.html, TL_VIS_MAX); if (Array.isArray(inp.variants)) o.variants = inp.variants.slice(0, 12).filter(v => v && typeof v === 'object').map(v => ({ label: cap(String(v.label || ''), 60), html: cap(String(v.html || ''), TL_VIS_MAX) })); }
+  // Files an agent puts in front of you (SendUserFile): the chat shows its pictures in the thread, as the Claude app does.
+  else if (name === 'SendUserFile') {
+    const fs = (Array.isArray(inp.files) ? inp.files : [inp.file || inp.file_path || inp.path]).map(f => typeof f === 'string' ? f : f && typeof f === 'object' ? (f.path || f.file_path || '') : '').filter(Boolean);
+    o.files = fs.slice(0, 24).map(f => cap(f, 1000));
+    if (typeof inp.caption === 'string') o.caption = cap(inp.caption, 4000);
+  }
   else if (name === 'TodoWrite' && Array.isArray(inp.todos)) o.todos = inp.todos.map(t => ({ text: cap(String(t.content || ''), 300), status: t.status }));
   return o;
+}
+
+// A local command's output ("⎿ Login successful…"), its colour codes removed: a sub-line under the command.
+// null when empty, undefined when it isn't one.
+function stdoutNote(content, ts) {
+  const out = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/.exec(content); if (!out) return undefined;
+  const t = out[1].replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').replace(/[ \t]+$/gm, '').trim(); // /context and friends colour their output
+  return t ? [{ type: 'note', ts, kind: 'sub', text: cap(t, 2000) }] : null;
 }
 
 // A user turn: slash commands become one /name line, an interrupt its own marker, pasted images ride along as data URLs.
 function promptEvents(ts, blocks, isSystemMessage) {
   const txt = blocks.filter(b => b.type === 'text').map(b => b.text || '').join('').trim();
+  if (/^<local-command-std(?:out|err)>/.test(txt)) return stdoutNote(txt, ts); // /login writes its output as a user record
   const cmd = /^<command-name>\/?([^<]+)<\/command-name>/.exec(txt) || /<command-name>\/?([^<]+)<\/command-name>/.exec(txt);
   if (cmd) { const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(txt); return [{ type: 'command', ts, text: '/' + cmd[1].trim() + (args && args[1].trim() ? ' ' + cap(args[1].trim(), 2000) : '') }]; }
   if (/^\[Request interrupted by user/.test(txt)) return [{ type: 'interrupt', ts }];
@@ -37,7 +58,7 @@ function promptEvents(ts, blocks, isSystemMessage) {
   const cut = /^(.*?) and your session was cut off, so it was resumed/.exec(txt);
   if (cut) return [{ type: 'resumed', ts, text: cut[1] }];
   // A background shell or agent finished: the CLI tells the model with a <task-notification>.
-  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(sm[1].trim(), 2000) }) }] : null; } // <summary>: the line the CLI prints
+  if (/^<task-notification>/.test(txt)) { const id = /<task-id>([^<]+)<\/task-id>/.exec(txt), st = /<status>([^<]+)<\/status>/.exec(txt), sm = /<summary>([\s\S]*?)<\/summary>/.exec(txt), evt = /<event>([\s\S]*?)<\/event>/.exec(txt); return id ? [{ type: 'bgdone', ts, taskId: id[1].trim(), status: st ? st[1].trim() : '', ...(sm && sm[1].trim() && { text: cap(bgNoteText(sm[1].trim(), evt && evt[1]), 2000) }), ...(/background work of its own still running/.test(txt) && { own: true }) }] : sm && sm[1].trim() ? [{ type: 'note', ts, text: cap(sm[1].trim(), 2000) }] : null; } // <summary>: the line the CLI prints (an id-less notice, "Stopped watching 1 artifact watch…", is a plain ● line); own: an agent that stopped with its own shells still going
   if (isSystemMessage(txt)) return null;
   // Another Claude session's message ("Another Claude session sent a message: <teammate-message …>"): a note from it.
   const tm = /<teammate-message\b([^>]*)>([\s\S]*?)(?:<\/teammate-message>|$)/.exec(txt);
@@ -94,6 +115,14 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
             if (b.type === 'tool_result' && b.tool_use_id) {
               const out = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.filter(x => x.type === 'text').map(x => x.text || '').join('\n') : '';
               const ev = { type: 'tool_done', ts, toolId: b.tool_use_id, text: capEnds(out, TL_OUT_MAX), err: !!b.is_error };
+              // Pictures a call returned (a Read of a .png, a screenshot): the chat shows them small on the call's row, as the
+              // Claude app does. A Read's comes from its file; a small one rides along for calls without a file (screenshots).
+              const ims = Array.isArray(b.content) ? b.content.filter(x => x && x.type === 'image' && x.source) : [];
+              if (ims.length) {
+                ev.img = ims.length;
+                const small = ims.filter(x => x.source.type === 'base64' && (x.source.data || '').length <= TL_THUMB_MAX).slice(0, 3).map(x => `data:${x.source.media_type || 'image/png'};base64,${x.source.data}`);
+                if (small.length) ev.imgs = small;
+              }
               // A background shell (started there, or moved there when it hit its timeout): its task id and output file.
               const bg = /(?:running in background with ID: |moved to the background \(ID: )(\w+)\)?\. Output is being written to: (.+?\.output)/.exec(out);
               if (bg) { ev.bgId = bg[1]; ev.bgOut = bg[2]; }
@@ -118,7 +147,9 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
     if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && r.attachment.origin?.kind !== 'agent') { // what the agent queues for itself isn't yours
       let p = r.attachment.prompt; if (p && !Array.isArray(p) && typeof p === 'object') p = p.content ?? p.text ?? '';
       const blocks = typeof p === 'string' ? [{ type: 'text', text: p }] : Array.isArray(p) ? p.map(b => typeof b === 'string' ? { type: 'text', text: b } : b).filter(b => b && typeof b === 'object') : [];
-      return blocks.length ? promptEvents(ts, blocks, isSystemMessage) : null;
+      const evs = blocks.length ? promptEvents(ts, blocks, isSystemMessage) : null;
+      if (evs) for (const e of evs) e.mid = true; // it joins the running turn, it doesn't start one
+      return evs;
     }
     // A message typed while the agent works waits in the CLI's queue (shown under the transcript) until it's delivered:
     // enqueue adds it, dequeue takes the oldest, remove takes it by its text. System notes queue too (kept, marked, so
@@ -132,8 +163,7 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
     if (r.type === 'system' && r.subtype === 'compact_boundary') return [{ type: 'compact', ts }];
     // A local command (/rename, /resume…): the CLI prints its line and, under it, its output ("⎿ Session renamed to: x").
     if (r.type === 'system' && r.subtype === 'local_command' && typeof r.content === 'string') {
-      const out = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/.exec(r.content);
-      if (out) { const t = out[1].replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').replace(/[ \t]+$/gm, '').trim(); return t ? [{ type: 'note', ts, kind: 'sub', text: cap(t, 2000) }] : null; } // /context and friends colour their output
+      const out = stdoutNote(r.content, ts); if (out !== undefined) return out;
       return promptEvents(ts, [{ type: 'text', text: r.content }], isSystemMessage);
     }
     // Lines the CLI prints between turns: its "※ recap:", a notice ("Compacted while idle…", "x is idle"), and what a
@@ -143,6 +173,8 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
     // "/remote-control is active · …": the CLI shows only the newest one, under the transcript (chat-ui keeps the last).
     if (r.type === 'system' && r.subtype === 'bridge_status' && r.content) return [{ type: 'note', ts, kind: 'bridge', text: cap(String(r.content), 400) }];
     if (r.type === 'attachment' && r.attachment?.type === 'file' && r.attachment.displayPath) { const n = r.attachment.content?.file?.numLines; return [{ type: 'note', ts, kind: 'sub', text: `Read ${r.attachment.displayPath}${n ? ` (${n} lines)` : ''}` }]; }
+    // Skills that came or changed mid-session (a new login's, a plugin's): the CLI prints "⎿ 14 skills available"; not for the first listing.
+    if (r.type === 'attachment' && r.attachment?.type === 'skill_listing' && !r.attachment.isInitial && r.attachment.skillCount > 0) { const n = r.attachment.skillCount; return [{ type: 'note', ts, kind: 'sub', text: `${n} skill${n === 1 ? '' : 's'} available` }]; }
     if (r.type === 'attachment' && r.attachment?.type === 'invoked_skills' && r.attachment.skills?.length) return [{ type: 'note', ts, kind: 'sub', text: `Skills restored (${r.attachment.skills.map(s => s.name).join(', ')})` }];
     // After a compaction, a background shell or agent still going: the CLI prints "Task "x" still running in background".
     if (r.type === 'attachment' && r.attachment?.type === 'task_status' && r.attachment.status === 'running' && r.attachment.description) return [{ type: 'note', ts, text: `Task "${cap(String(r.attachment.description), 400)}" still running in background` }];

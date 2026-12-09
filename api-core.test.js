@@ -79,6 +79,10 @@ test('agent_to_feature converts, or only plans with dryRun, and needs a name to 
   assert.deepStrictEqual(calls, [[3, 'XR', false], [3, '', true]]);
   await assert.rejects(api.call('agent_to_feature', { agentId: 3 }), { status: 400 });
 });
+test('agentRunAs becomes agent.account', () => {
+  assert.deepStrictEqual(toEvent({ type: 'agentRunAs', id: 2, runAs: { label: 'work' } }), { type: 'agent.account', agentId: 2, running: true, account: 'work' });
+  assert.deepStrictEqual(toEvent({ type: 'agentRunAs', id: 2, runAs: null }), { type: 'agent.account', agentId: 2, running: false, account: null });
+});
 test('agentCwd becomes agent.moved', () => {
   assert.deepStrictEqual(toEvent({ type: 'agentCwd', id: 2, cwd: 'C:/wt/web/XR', feature: 'XR' }), { type: 'agent.moved', agentId: 2, cwd: 'C:/wt/web/XR', feature: 'XR' });
 });
@@ -91,6 +95,26 @@ test('repo_check reports the Node a repo needs against this machine', async () =
   const api = createApi(fakeHost({ repoCheck: async (repo) => ({ repo, node: { ok: false, need: 24, have: '20.20.0', source: '.nvmrc' } }) }));
   assert.deepStrictEqual(await api.call('repo_check', { repo: 'C:/Work/Designs' }), { repo: 'C:/Work/Designs', node: { ok: false, need: 24, have: '20.20.0', source: '.nvmrc' } });
   await assert.rejects(api.call('repo_check', {}), { status: 400 });
+});
+
+test('worktree_status passes the feature filter to the host', async () => {
+  const seen = [];
+  const api = createApi(fakeHost({ worktreeStatus: async (f) => { seen.push(f); return [{ path: 'C:/wt/a', level: 'merged' }]; } }));
+  assert.deepStrictEqual(await api.call('worktree_status', { feature: 'XR' }), [{ path: 'C:/wt/a', level: 'merged' }]);
+  await api.call('worktree_status', {});
+  assert.deepStrictEqual(seen, ['XR', null]);
+});
+
+test('worktree_ship sends the paths, or a feature\'s unmerged worktrees, to the host', async () => {
+  const shipped = [];
+  const api = createApi(fakeHost({
+    shipWorktrees: (p) => { shipped.push(p); return { agentId: 3, created: false }; },
+    worktreeStatus: async () => [{ path: 'C:/wt/a', level: 'merged' }, { path: 'C:/wt/b', level: 'dirty' }],
+  }));
+  assert.deepStrictEqual(await api.call('worktree_ship', { paths: ['C:/wt/x'] }), { agentId: 3, created: false });
+  await api.call('worktree_ship', { feature: 'XR' });
+  assert.deepStrictEqual(shipped, [['C:/wt/x'], ['C:/wt/b']]);
+  await assert.rejects(api.call('worktree_ship', {}), { status: 400 });
 });
 
 test('PR watchlist: list, add (turns notifications on, no duplicates), remove (release repos stay)', async () => {
@@ -157,6 +181,12 @@ test('account_list / account_switch reach the host', async () => {
   assert.deepStrictEqual(await api.call('account_list', {}), { main: 'a', accounts: [{ label: 'a', email: 'a@x' }] });
   assert.deepStrictEqual(await api.call('account_switch', { label: 'b' }), { main: 'b' });
   assert.deepStrictEqual(calls, ['b']);
+});
+
+test('account_token hands a saved login token to a local app', async () => {
+  const api = createApi(fakeHost({ accountToken: async (l) => ({ label: l, token: 't', expiresAt: 5 }) }));
+  assert.deepStrictEqual(await api.call('account_token', { label: 'b' }), { label: 'b', token: 't', expiresAt: 5 });
+  await assert.rejects(api.call('account_token', {}), { status: 400 });
 });
 
 test('agent_account pins one agent through the host', async () => {
@@ -311,4 +341,12 @@ test('agent_focus shows that agent in the Overlord window; an unknown agent is a
   assert.deepStrictEqual(await api.call('agent_focus', { agentId: 1 }), { ok: true });
   assert.deepStrictEqual(h.calls, [['focus', 1]]);
   await assert.rejects(api.call('agent_focus', { agentId: 99 }), { status: 404 });
+});
+
+test('feature_remove hands the worktree, branch, folder and PR wait to the host', async () => {
+  let got;
+  const api = createApi(fakeHost({ featureRemove: (x) => { got = x; return { removed: true, folder: 'after-merge' }; } }));
+  assert.deepStrictEqual(await api.call('feature_remove', { path: 'C:/w/fix-a', deleteBranch: true, deleteFolder: true, defer: { pr: '12', slug: 'o/r' } }), { removed: true, folder: 'after-merge' });
+  assert.deepStrictEqual(got, { path: 'C:/w/fix-a', deleteBranch: true, deleteFolder: true, defer: { pr: 12, slug: 'o/r' } });
+  await assert.rejects(api.call('feature_remove', {}), { status: 400 });
 });

@@ -51,13 +51,16 @@ function createRegistry({
   const primed = new Map(); // agentId -> url
   const recoveries = new Map(); // agentId -> timestamps of recent recoveries
 
-  const park = (view) => { view.setVisible(false); view.setBounds({ ...view.getBounds(), ...PARKED }); };
+  // Hidden pages keep running at full speed (backgroundThrottling is off), so a game or video an agent left open
+  // would play out loud from nowhere: only the view on screen is heard.
+  const mute = (view, on) => { try { view.webContents.setAudioMuted(on); } catch {} };
+  const park = (view) => { mute(view, true); view.setVisible(false); view.setBounds({ ...view.getBounds(), ...PARKED }); };
 
   // Put a view where its entry says: in the pane, or parked. A lent view is left alone (parking
   // it would clip it out of its capture); the lend's restore places it once it is back.
   function place(entry) {
     if (entry.lent) return;
-    if (entry.shown) { entry.view.setBounds(entry.shown); entry.view.setVisible(true); } else park(entry.view);
+    if (entry.shown) { entry.view.setBounds(entry.shown); entry.view.setVisible(true); mute(entry.view, false); } else park(entry.view);
     emulate(entry);
   }
   // The agent's chosen layout width (browser_viewport): the page lays out that wide whatever the pane's size.

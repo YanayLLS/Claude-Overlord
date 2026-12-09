@@ -1,28 +1,6 @@
 // Pure helpers for the in-app git update (source checkouts run via start.bat).
 // No electron, no child_process — just decisions. Self-check: update-core.test.js
 
-// Tracked-file changes block a pull; untracked files don't (node_modules, logs,
-// scratch files are none of our business). Porcelain marks untracked with '??'.
-function hasTrackedChanges(porcelain) {
-  return String(porcelain || '').split('\n')
-    .map(l => l.trimEnd())
-    .filter(Boolean)
-    .some(l => !l.startsWith('??'));
-}
-
-// Why a pull must not proceed, or null when it's safe. Refusing is always the
-// right call here: this runs unattended on a repo the user may be working in,
-// and no update is worth eating someone's uncommitted work.
-function pullBlocker({ porcelain, ahead }) {
-  if (hasTrackedChanges(porcelain)) {
-    return 'You have uncommitted changes. Commit or stash them, then update.';
-  }
-  if (Number(ahead) > 0) {
-    return `Your branch has ${ahead} unpushed commit${ahead === 1 ? '' : 's'}. Push or reset before updating.`;
-  }
-  return null;
-}
-
 // A dependency change means node_modules is stale — reinstall before relaunching.
 function needsInstall(changedFiles) {
   return (changedFiles || []).some(f => /(^|\/)(package\.json|package-lock\.json)$/.test(f.trim()));
@@ -41,6 +19,25 @@ function npmRewriteOnly(file, headText, workText) {
   catch { return false; }
 }
 
+// Every commit bumps package.json "version", so unpushed commits always clash
+// with master on that one line. Resolve such hunks to the higher version;
+// null when any other conflict remains (then the merge is aborted).
+function resolveVersionConflicts(text) {
+  const lines = String(text).split('\n');
+  const ver = /^(\s*"version":\s*")([^"]+)("[^\n]*)$/;
+  const num = (v) => v.split('.').map(Number);
+  const higher = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? a : b; return a; };
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('<<<<<<<')) { out.push(lines[i]); continue; }
+    const a = (lines[i + 1] || '').match(ver), b = (lines[i + 3] || '').match(ver);
+    if (!a || !b || !/^=======/.test(lines[i + 2]) || !/^>>>>>>>/.test(lines[i + 4] || '')) return null;
+    out.push(a[1] + higher(a[2], b[2]) + a[3]);
+    i += 4;
+  }
+  return out.join('\n');
+}
+
 // Button label. Null means show nothing at all.
 function updateLabel(behind) {
   const n = Number(behind) || 0;
@@ -49,5 +46,5 @@ function updateLabel(behind) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { hasTrackedChanges, pullBlocker, needsInstall, updateLabel, npmRewriteOnly };
+  module.exports = { resolveVersionConflicts, needsInstall, updateLabel, npmRewriteOnly };
 }

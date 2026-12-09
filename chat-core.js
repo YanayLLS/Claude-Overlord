@@ -412,6 +412,12 @@ function visualDoc(html, t = {}) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${VIS_CSP}"><meta name="viewport" content="width=device-width"><style>:root{${vars};color-scheme:${t.dark === false ? 'light' : 'dark'}}*,*::before,*::after{box-sizing:border-box}html{background:var(--bg);color:var(--fg);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased;overflow-y:hidden}::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--border);border-radius:6px;border:2px solid var(--bg)}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}body{margin:0;padding:20px}</style><script>${VIS_REPORT}</script></head><body>${body}</body></html>`;
 }
 
+// Claude's input box is on screen: its footer. "shift+tab to cycle" and "? for shortcuts" drop out of a narrow
+// terminal and when a statusline or a mode line takes the row; the mode line itself ("⏵⏵ bypass permissions on",
+// "⏸ plan mode on") then still is. 2026-12-01: a resumed CLI at 48 columns showed only "⏵⏵ bypass permissions on",
+// was never taken as ready, and two chat messages sat at "Sending…" until a resize repainted the full footer.
+const INPUT_BOX_RE = /shift\s*\+\s*tab\s*to\s*cycle|\?\s*for\s*shortcuts|←\s*for\s*agents|[⏵⏸]+\s*(?:bypass\s*permissions|accept\s*edits|plan\s*mode|auto\s*mode)\s*on/;
+
 // The CLI's "[Crashed — auto-resuming 1/3...]" while Overlord restarts a crashed Claude; '' otherwise.
 // rows (the terminal's last rows): once Claude's prompt footer is drawn after Overlord's crash note (or the resumed CLI
 // cleared it away), Claude is back and the line goes, even if the flag missed its clear (seen after an app restart).
@@ -419,7 +425,7 @@ const crashLine = (a, rows) => {
   if (!a || a.crashed !== 'resuming') return '';
   if (rows) {
     const last = (re) => { for (let i = rows.length - 1; i >= 0; i--) if (re.test(rows[i])) return i; return -1; };
-    if (last(/shift\+tab to cycle|\? for shortcuts/) > last(/^\s*\[Crashed — auto-resuming/)) return '';
+    if (last(INPUT_BOX_RE) > last(/^\s*\[Crashed — auto-resuming/)) return '';
   }
   return `Crashed — auto-resuming ${a.crashCount || 1}/${a.crashMax || 3}…`;
 };
@@ -432,7 +438,22 @@ function screenPermRows(rows) {
   for (let k = rows.length - 1; k >= 0 && k >= rows.length - 14; k--) if (/Do\s+you\s+want\s+to\b.*\?/.test(rows[k])) { q = k; break; }
   if (q < 0 || rows.slice(q).some(r => /Enter\s+to\s+select/.test(r))) return null;
   let top = q - 1; while (top >= 0 && !/^\s*─{10,}/.test(rows[top])) top--; // ponytail: a long command can fill the screen; the rule is the dialog's top
-  const body = rows.slice(top + 1, q).map(r => r.replace(/╌{3,}/g, '').replace(/^ /, '').replace(/\s+$/, '')).filter(r => r.trim() && !/^[\s─│]*$/.test(r) && !/^\s*Tip:/.test(r));
+  const raw = rows.slice(top + 1, q).map(r => r.replace(/^ /, '').replace(/\s+$/, ''));
+  // The CLI wraps a quoted block (│ command, │ warning) at its width, mid-word when a word is longer than a row: those rows
+  // are one line again. A row is a wrap when it reaches that width (then the next one goes on without a space) or when
+  // the next row's first word wouldn't have fit on it. The widest │ row is the width; a short block has none.
+  const bar = /^\s*│\s?(.*)$/, width = Math.max(0, ...raw.filter(r => bar.test(r)).map(r => r.length));
+  const body = []; let open = -1, prevLen = 0;
+  for (const r of raw) {
+    if (/^\s*╌{3,}\s*$/.test(r)) { if (body.length && body[body.length - 1] !== '') body.push(''); open = -1; continue; } // the CLI's dotted divider
+    const t = r.replace(/╌{3,}/g, '');
+    if (!t.trim() || /^[\s─│]*$/.test(t) || /^\s*Tip:/.test(t)) continue;
+    const m = bar.exec(t), next = m && m[1].trim();
+    if (m && open >= 0 && width >= 60 && (prevLen >= width || prevLen + 1 + next.split(/\s/)[0].length > width)) body[open] += (prevLen >= width ? '' : ' ') + next;
+    else { body.push(t); open = m ? body.length - 1 : -1; }
+    prevLen = t.length;
+  }
+  while (body.length && body[body.length - 1] === '') body.pop();
   return { question: rows[q].replace(/^[\s─━]+/, '').trim(), body }; // the dialog's top rule, wrapped onto the question's row, isn't part of it
 }
 // A dialog the CLI draws without numbers (the folder trust check, /login), read off the bottom of its screen: its
@@ -508,6 +529,14 @@ function bgEnded(evs, doneBy) {
   }
   return ended;
 }
+// Background agents that stopped with only their own shells still going (their last notice says so), after index cut:
+// the CLI counts each one's shell in the turn line ("· 2 shells still running"), not as a running agent.
+function ownShellAgents(evs, cut = -1) {
+  const last = new Map();
+  evs.forEach((e, k) => { if (k > cut && e.type === 'bgdone') last.set(e.taskId, !!e.own); });
+  let n = 0; for (const v of last.values()) if (v) n++;
+  return n;
+}
 function compactRun(evs, i) {
   const fold = [], keep = [];
   for (let j = i + 1; j < evs.length && (evs[j].type === 'note' || evs[j].type === 'mode'); j++) if (evs[j].type === 'note') (evs[j].kind === 'sub' ? fold : keep).push(j);
@@ -518,7 +547,7 @@ function compactRun(evs, i) {
 function turnOutTokens(evs) {
   const seen = new Set(); let o = 0;
   for (let k = evs.length - 1; k >= 0; k--) {
-    const e = evs[k]; if (e.type === 'prompt' || e.type === 'bgdone') break;
+    const e = evs[k]; if ((e.type === 'prompt' || e.type === 'bgdone') && !e.mid) break; // mid: delivered while it worked, the same turn
     if (e.u && !(e.u.id && seen.has(e.u.id))) { if (e.u.id) seen.add(e.u.id); o += e.u.o || 0; }
   }
   return o;
@@ -529,10 +558,27 @@ function turnOutTokens(evs) {
 function runsAtOnce(text) { return /^\/(btw|model|effort|fast|config|status|cost|context|usage|help|theme|vim)(\s|$)/.test(String(text || '').trim()); }
 // A row under a menu option ("    list"): with a preview beside the menu the CLI draws labels only, so it is the label
 // wrapping; otherwise it is the description, except a wrapped "(Recommended)".
+// Pick-several: the CLI draws its typing row as a box too ("5. [√] Type something", or "[√] your text" once typed),
+// with its "Next" row under it. That row is where you type, not an answer to tick, and "Next" is no description.
+function multiFreeRow(opts) {
+  const chat = opts.findIndex(o => o.sep && /^chat about this/i.test(o.label)), t = chat > 0 && !opts[chat].bare && opts[chat - 1];
+  const m = t && /^\[.?\]\s*(.*)$/.exec(t.label); if (!m) return opts;
+  t.desc = t.desc.replace(/(^|\s)Next$/, '').trim();
+  if (/^type something\.?$/i.test(m[1])) t.label = m[1]; else { t.typed = m[1]; t.label = 'Type something.'; }
+  return opts;
+}
 function optLine(o, d, preview) {
   if (preview || (/^\(.*\)$/.test(d) && !o.desc)) o.label += ' ' + d;
   else o.desc = (o.desc ? o.desc + ' ' : '') + d;
   return o;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { optLine, runsAtOnce, turnOutTokens, bgEnded, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits };
+// A new transcript's head: 'chat' (an interactive turn), 'headless' (a `claude -p` run: never an agent's /clear,
+// though it lands in the same project dir) or 'none' (no prompt or reply yet).
+function transcriptKind(head) {
+  const turns = String(head || '').split('\n').filter(l => /^\{[^\n]*"type":"(user|assistant)"/.test(l));
+  if (!turns.length) return 'none';
+  return turns.some(l => l.includes('"entrypoint":"sdk-')) ? 'headless' : 'chat';
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { transcriptKind, optLine, multiFreeRow, runsAtOnce, turnOutTokens, bgEnded, ownShellAgents, compactRun, isVisualTool, visualSpec, visualDoc, contextUsage, screenChoice, permLabel, relPathRef, sketchHtml, crashLine, cellsHtml, chatUrlRe, escHtml, termHtml, bufferRows, isWorkingStatus, arrowKeys, toolView, groupSummary, lineDiff, baseName, matchFiles, parseUnified, fileRefs, pathRef, dictJoin, dictVocab, wavBytes, liveReply, screenDialog, screenPanel, screenBtw, screenPermRows, undoEdits, INPUT_BOX_RE };

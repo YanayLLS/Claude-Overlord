@@ -266,6 +266,11 @@ html,body { width:100%; height:100%; background:var(--bg); color:var(--text); ov
 #update-btn.busy::before { animation-duration:1.4s; animation-delay:0s; }
 #update-btn.busy::after, #update-btn.busy .upd-dot { display:none; }
 #update-btn .setup-spin { margin-right:0; }
+#push-btn { gap:6px; }
+#push-btn.clean { color:var(--dim); }
+#push-btn.has { color:var(--accent); padding:0 10px 0 9px; }
+#push-btn .push-n { font-size:11px; font-weight:600; padding:1px 6px; border-radius:var(--r-sm); background:color-mix(in srgb, var(--accent) 14%, transparent); font-variant-numeric:tabular-nums; }
+#push-btn.busy { cursor:progress; }
 @keyframes upd-in { from { opacity:0; transform:translateY(-4px); } }
 @keyframes upd-shine { 0% { transform:translateX(-38%); } 30%, 100% { transform:translateX(38%); } }
 @keyframes upd-ring { 0% { opacity:1; } 70%, 100% { opacity:0; } }
@@ -620,6 +625,16 @@ button.wt-state.failed:hover { background:rgba(243,139,168,.16); }
 .feature-header:hover { background:rgba(137,180,250,.08); }
 .feature-icon { color:var(--blue,#89b4fa); }
 .feature-name { font-weight:700; font-size:12px; letter-spacing:.4px; color:var(--text); }
+.wt-safe { font-size:10px; font-weight:700; padding:1px 6px; border-radius:999px; flex-shrink:0; white-space:nowrap; cursor:help; font-family:'Geist Mono',monospace; }
+.wt-safe.lv-dirty { background:rgba(243,139,168,.15); color:#f38ba8; }
+.wt-safe.lv-unpushed { background:rgba(250,179,135,.15); color:#fab387; }
+.wt-safe.lv-open { background:rgba(137,180,250,.15); color:#89b4fa; }
+.wt-safe.lv-merged { background:rgba(166,227,161,.15); color:#a6e3a1; }
+.wt-safe.act { cursor:pointer; }
+.wt-safe.act:hover { filter:brightness(1.25); outline:1px solid currentColor; }
+.rm-rows { margin:-4px 0 14px; font-size:12px; }
+.rm-row { display:flex; align-items:center; gap:10px; padding:5px 0; border-top:1px solid var(--border); }
+.rm-row > span:first-child { flex:1; color:var(--subtext,#a6adc8); }
 .feature-summary { white-space:nowrap; font-size:10px; color:var(--subtext,#a6adc8); }
 .solo-name .feature-icon { font-size:11px; margin-right:5px; }
 /* One-repo feature card: the feature name never shrinks; the repo label, then the server host, then "Agent" give way */
@@ -1299,6 +1314,7 @@ button:focus-visible { outline-offset:0; }
     <button class="hdr-btn" id="hdr-chat" onclick="switchTermTab(termTab === 'conversation' ? 'terminal' : 'conversation')" title="Chat view"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
     <button class="hdr-btn" id="hdr-world" onclick="toggleWorldView()" title="World view: the roster as a 3D map"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></button>
     <button class="hdr-btn" onclick="toggleSettings()" title="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+    <button class="hdr-btn" id="push-btn" style="display:none"></button>
     <button class="hdr-btn update-btn" id="update-btn" style="display:none" title="Restart and install the downloaded update"></button>
     <div id="hdr-more-wrap">
       <button class="hdr-btn" id="hdr-more-btn" onclick="toggleHdrMore(event)" title="More"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
@@ -1379,6 +1395,7 @@ button:focus-visible { outline-offset:0; }
       <div class="set-group">
         <label class="settings-label set-row"><span class="set-text"><span class="set-name">Bypass permissions</span><span class="set-sub">New agents skip approval prompts</span></span><input type="checkbox" id="chk-bypass" onchange="onBypassChange(this.checked)" /></label>
         <label class="settings-label set-row" title="Agents show in the Claude app and at claude.ai/code. Running agents switch as soon as each is idle."><span class="set-text"><span class="set-name">Remote Control</span><span class="set-sub">Continue agents in the Claude app</span></span><input type="checkbox" id="chk-remote-control" checked onchange="api.send({ type: 'saveSettings', settings: { remoteControl: this.checked } })" /></label>
+        <label class="settings-label set-row" title="Test: claude.ai/code's chat for each agent instead of Overlord's. Needs Remote Control and a claude.ai login in the agents' browser."><span class="set-text"><span class="set-name">Claude chat</span><span class="set-sub">claude.ai's chat in place of ours</span></span><input type="checkbox" id="chk-claude-chat" onchange="claudeChatOn = this.checked; api.send({ type: 'saveSettings', settings: { claudeChat: this.checked } }); syncClaudeChat(true)" /></label>
         <label class="settings-label set-row" title="An agent you don't have open closes its Claude after 5 idle minutes (☾ on its card). Opening it or sending it a message resumes the same session: a few seconds, up to a minute for a long chat. Sleeping agents aren't reachable from Remote Control."><span class="set-text"><span class="set-name">CPU saving</span><span class="set-sub">Idle agents sleep until you open them</span></span><input type="checkbox" id="chk-cpu-saving" onchange="api.send({ type: 'saveSettings', settings: { cpuSaving: this.checked } })" /></label>
         <div class="set-row"><span class="set-text"><span class="set-name">Plan budget</span><span class="set-sub">Monthly, for the footer's usage %</span></span><span class="set-ctl"><span class="field-unit">$</span><input type="number" class="settings-input set-num" id="inp-budget" min="1" step="1" onchange="onBudgetChange(this.value)" aria-label="Plan budget in dollars" /></span></div>
       </div>
@@ -1622,6 +1639,7 @@ button:focus-visible { outline-offset:0; }
   <div id="confirm-overlay" onclick="confirmResolve(false)">
     <div class="confirm-modal" onclick="event.stopPropagation()">
       <div class="confirm-title" id="confirm-msg"></div>
+      <div class="rm-rows" id="confirm-rows" style="display:none"></div>
       <label id="confirm-check" style="display:none;align-items:center;gap:8px;margin:12px 0 0;cursor:pointer"><input type="checkbox" checked><span></span></label>
       <div class="confirm-actions">
         <button onclick="confirmResolve(false)">Cancel</button>
@@ -1635,6 +1653,7 @@ button:focus-visible { outline-offset:0; }
 <script src="./key229.js"></script>
 <script src="./hotkey-core.js"></script>
 <script src="./reopen-core.js"></script>
+<script src="./wt-status.js"></script>
 <script src="./actions-core.js"></script>
 <script src="./update-core.js"></script>
 <script src="./pr-behind.js"></script>
@@ -1661,6 +1680,7 @@ button:focus-visible { outline-offset:0; }
 <!-- md-bundle.js (marked + highlight.js + DOMPurify, 223 KB) loads the first time docs-ui renders a document (loadMd) -->
 <script src="./docs-core.js"></script>
 <script src="./docs-ui.js"></script>
+<script src="./image-zoom.js"></script>
 <script src="./chat-core.js"></script>
 <script src="./chat-ui.js"></script>
 <script src="./chat-composer.js"></script>
@@ -1791,7 +1811,12 @@ function toggleGroupMenu(btn) {
   const dd = btn.nextElementSibling;
   const wasOpen = dd.classList.contains('open');
   closeGroupMenus();
-  if (!wasOpen) { dd.classList.add('open'); _openMenu = dd.dataset.menu || null; placeMenu(dd, btn, true); }
+  if (!wasOpen) {
+    dd.classList.add('open'); _openMenu = dd.dataset.menu || null; placeMenu(dd, btn, true);
+    const k = _openMenu || '';
+    const paths = k.startsWith('feature:') ? featureMembers(k.slice(8)).map(w => w.path) : worktreeAt(k) ? [k] : [];
+    if (paths.length) send({ type: 'worktreeStatus', paths });
+  }
 }
 function closeGroupMenus() { document.querySelectorAll('.group-dropdown.open').forEach(d => d.classList.remove('open')); _openMenu = null; }
 function restoreOpenMenu() {
@@ -1922,19 +1947,99 @@ function removePlan(paths) {
     send({ type: 'worktreeRemovePlan', reqId, paths });
   });
 }
+// Safe-to-delete status per worktree path (main: refreshWorktreeStatus, wt-status.js).
+const wtStat = new Map();
+const _wtStatWait = new Set();
+function onWorktreeStatus(msg) {
+  for (const [p, st] of Object.entries(msg.statuses || {})) wtStat.set(p, st);
+  _wtStatWait.forEach(cb => cb());
+  scheduleRender();
+}
+// Ask main to recheck these worktrees now; resolves once the answer lands (or after 10 s with what we have).
+function freshWtStatus(paths) {
+  send({ type: 'worktreeStatus', paths });
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(t); _wtStatWait.delete(done); resolve(); };
+    const t = setTimeout(done, 10000);
+    _wtStatWait.add(done);
+  });
+}
+function wtSafeText(st, base, long) {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  switch (st && st.level) {
+    case 'dirty': return long ? n(st.dirty, 'file lost', 'files lost') : `&#x25CF; ${st.dirty}`;
+    case 'unpushed': return long ? n(st.unpushed, 'commit lost', 'commits lost') : `&#x2191;${st.unpushed}`;
+    case 'open': return st.pr ? (long ? `waits for PR #${st.pr}` : `PR #${st.pr}`) : `${st.ahead} not in ${esc(base)}`;
+    case 'merged': return long ? '&#x2713; safe' : `&#x2713; in ${esc(base)}`;
+    default: return '';
+  }
+}
+function wtSafeTitle(st, base) {
+  switch (st && st.level) {
+    case 'dirty': return `${st.dirty} uncommitted file(s): removing loses them`;
+    case 'unpushed': return `${st.unpushed} commit(s) on no remote: removing loses them`;
+    case 'open': return `${st.ahead} commit(s) not in ${base}${st.pr ? ` · PR #${st.pr} open` : ''}`;
+    case 'merged': return `Everything is in origin/${base}: safe to remove`;
+    default: return '';
+  }
+}
+// What clicking a badge does: work not in a PR → an agent ships it; a PR → open it; all merged → the Remove dialog.
+const wtNeedsShip = (st) => !!st && (st.level === 'dirty' || st.level === 'unpushed' || (st.level === 'open' && !st.pr));
+function wtChipAction(paths) {
+  const sts = paths.map(p => wtStat.get(p));
+  if (sts.some(wtNeedsShip)) return 'ship';
+  if (sts.some(st => st && st.prUrl)) return 'pr';
+  return sts.length && sts.every(st => st && st.level === 'merged') ? 'remove' : '';
+}
+const WT_CHIP_HINT = { ship: 'Click: an agent commits, pushes, opens the PR', pr: 'Click: open the PR', remove: 'Click: remove' };
+function wtChipClick(paths, feature) {
+  const act = wtChipAction(paths);
+  if (act === 'ship') send({ type: 'shipWorktrees', paths: paths.filter(p => wtNeedsShip(wtStat.get(p))) });
+  else if (act === 'pr') openLink(paths.map(p => wtStat.get(p)).find(st => st && st.prUrl).prUrl);
+  else if (act === 'remove') feature ? removeFeature(feature) : removeWorktree(paths[0]);
+}
+function chipHtml(st, text, title, paths, feature) {
+  const act = wtChipAction(paths);
+  const tip = act ? `${title}\n${WT_CHIP_HINT[act]}` : title;
+  const click = act ? ` onclick="event.stopPropagation();wtChipClick(${escAttr(JSON.stringify(paths))}${feature ? ',' + escAttr(JSON.stringify(feature)) : ''})"` : '';
+  return `<span class="wt-safe lv-${st.level}${act ? ' act' : ''}" title="${escAttr(tip)}"${click}>${text}</span>`;
+}
+function wtSafeChip(st, base, p) {
+  const txt = wtSafeText(st, base);
+  return txt ? chipHtml(st, txt, wtSafeTitle(st, base), [p]) : '';
+}
+function featureSafeChip(name) {
+  const m = featureMembers(name);
+  const st = wtRollup(m.map(w => wtStat.get(w.path)));
+  if (st.level === 'unknown') return '';
+  const bases = [...new Set(m.map(w => w.base || 'dev'))];
+  const base = bases.length === 1 ? bases[0] : 'base';
+  const pending = m.some(w => !wtStat.has(w.path));
+  if (st.level === 'merged' && pending) return ''; // not all checked yet: no green
+  const title = m.map(w => `${pathLabel(w.repo)}: ${wtSafeTitle(wtStat.get(w.path), w.base || 'dev') || 'not checked yet'}`).join('\n');
+  return chipHtml(st, wtSafeText(st, base), title, m.map(w => w.path), name);
+}
+// Rows for the Remove dialog: each worktree and what removing it costs.
+function removeRows(list) {
+  if (!list.some(w => wtStat.get(w.path) && wtStat.get(w.path).level !== 'unknown')) return '';
+  return list.map(w => { const st = wtStat.get(w.path), base = w.base || 'dev';
+    return `<div class="rm-row"><span>${esc(pathLabel(w.repo))}</span>${st && st.level !== 'unknown' ? `<span class="wt-safe lv-${st.level}" title="${escAttr(wtSafeTitle(st, base))}">${wtSafeText(st, base, true)}</span>` : ''}</div>`; }).join('');
+}
+const losesWork = (list) => list.some(w => { const l = (wtStat.get(w.path) || {}).level; return l === 'dirty' || l === 'unpushed'; });
 function onRemovePlan(msg) { const cb = _removePlanWait.get(msg.reqId); if (cb) { _removePlanWait.delete(msg.reqId); cb(msg.plans); } }
 
 async function removeWorktree(path) {
   const w = worktreeAt(path);
   if (!w) return;
-  const plan = (await removePlan([path]))[path];
+  const [plans] = await Promise.all([removePlan([path]), freshWtStatus([path])]);
+  const plan = plans[path], rows = removeRows([w]), lose = losesWork([w]);
   if (plan) {
-    if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, 'Close')) return;
+    if (!await showConfirm(`Close "${w.branch}"? Closes now; the branch and worktree are deleted when PR #${plan.pr} merges.`, lose ? 'Close anyway' : 'Close', '', rows)) return;
     forgetProjects([path]);
     send({ type: 'removeWorktree', path, defer: plan });
     return;
   }
-  const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, 'Remove', 'Delete branch');
+  const ok = await showConfirm(`Remove worktree "${w.branch}"? Agents close, folder deleted.`, lose ? 'Remove anyway' : 'Remove', 'Delete branch', rows);
   if (!ok) return;
   forgetProjects([path]);
   send({ type: 'removeWorktree', path, deleteBranch: !!ok.checked });
@@ -1973,6 +2078,7 @@ function featureHeaderHtml(name, ask) {
     <span class="feature-icon">&#x2726;</span>
     <span class="feature-name">${esc(name)}</span>
     <span class="feature-summary">${esc(summary)}</span>
+    ${featureSafeChip(name)}
     <div class="group-menu-wrap">
       <button class="group-menu-btn" onclick="event.stopPropagation();toggleGroupMenu(this)" title="Feature actions">&#x22EE;</button>
       <div class="group-dropdown" data-menu="feature:${escAttr(name)}">${ddItems(featureMenuItems(name))}</div>
@@ -2060,9 +2166,10 @@ async function removeFeature(name) {
   const m = featureMembers(name);
   if (!m.length) return;
   // One popup: open PR → deleted when it merges; the rest go now, branches too unless unticked.
-  const plans = await removePlan(m.map(w => w.path));
+  const [plans] = await Promise.all([removePlan(m.map(w => w.path)), freshWtStatus(m.map(w => w.path))]);
   const now = m.filter(w => !plans[w.path]).length;
-  const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length ? ' Ones with an open PR wait for the merge.' : ''}`, 'Remove', now ? 'Delete branches' : '');
+  const rows = removeRows(m);
+  const ok = await showConfirm(`Remove "${name}"? Agents close, ${m.length} worktree(s) deleted.${now < m.length && !rows ? ' Ones with an open PR wait for the merge.' : ''}`, losesWork(m) ? 'Remove anyway' : 'Remove', now ? 'Delete branches' : '', rows);
   if (!ok) return;
   forgetProjects(m.map(w => w.path)); // first: removeWorktree's settings echo would carry the old list and re-add them
   m.forEach(w => send(plans[w.path] ? { type: 'removeWorktree', path: w.path, defer: plans[w.path] } : { type: 'removeWorktree', path: w.path, deleteBranch: !!ok.checked }));
@@ -2431,6 +2538,15 @@ function setFolders(cwd, list) {
   if (list && list.length) agentFolders[cwd] = list; else delete agentFolders[cwd];
   localStorage.setItem('overlord-folders-v1', JSON.stringify(agentFolders));
 }
+// A removed feature worktree leaves its sidebar folders ("Bug fixes") behind, and they kept an empty group showing.
+// Folders of a worktree path Overlord made that no feature holds now and no agent works in go with it.
+const WORKTREE_DIR = /[\\/]\.overlord[\\/]worktrees[\\/]/i;
+const goneWorktree = (cwd) => WORKTREE_DIR.test(cwd || '') && !worktrees.some(w => String(w.path).toLowerCase() === String(cwd).toLowerCase())
+  && ![...agents.values()].some(a => !a.archived && a.cwd === cwd);
+function dropGoneWorktreeFolders() {
+  for (const cwd of Object.keys(agentFolders)) if (goneWorktree(cwd)) setFolders(cwd, null);
+  forgetProjects([...knownProjects].filter(goneWorktree));
+}
 function setCollapsed(key, on) {
   if (on) collapsedGroups.add(key); else collapsedGroups.delete(key);
   localStorage.setItem('collapsedGroups', JSON.stringify([...collapsedGroups]));
@@ -2738,8 +2854,10 @@ function submitPrompt() {
 // ── In-app confirm dialog ──
 let _confirmCb = null;
 // check: optional label for a ticked-by-default checkbox; then resolves false, or { checked } on OK.
-function showConfirm(message, okLabel, check) {
+function showConfirm(message, okLabel, check, rowsHtml) {
   return new Promise((resolve) => {
+    const rows = document.getElementById('confirm-rows');
+    rows.innerHTML = rowsHtml || ''; rows.style.display = rowsHtml ? 'block' : 'none';
     const box = document.getElementById('confirm-check'), cb = box.querySelector('input');
     box.style.display = check ? 'flex' : 'none';
     cb.checked = true;
@@ -2969,7 +3087,25 @@ function runAsItems(a, id) {
   const cur = a.account || info.activeLabel;
   return accts.filter(x => x.label !== cur).map(x => ({ label: 'Run as ' + (x.email || x.label) + (x.label === info.activeLabel ? ' (main)' : ''), action: () => api.send({ type: 'setAgentAccount', id, label: x.label }) }));
 }
-function termAgentLabel(a) { return [a.agentName ? '@' + a.agentName : '', a.account ? 'as ' + a.account : ''].filter(Boolean).join(' · '); }
+// The Claude login an agent runs on: cur = what its CLI was started on (main.js setRunAs), or where it starts next when
+// none runs; next = where an idle restart moves it (pinned with Run as / account_use, or the main login switched).
+function acctEmail(label) {
+  const i = _accountInfo || {}, x = label && (i.accounts || []).find(y => y.label === label);
+  return (x && x.email) || ((!label || label === i.activeLabel) && i.email) || label || null;
+}
+function agentLogin(a) {
+  const i = _accountInfo || {};
+  if (!a || !i.hasCredentials && !a.account && !a.runAs) return null;
+  const want = a.account || i.activeLabel || null, now = a.runAs;
+  const cur = acctEmail(now ? now.label : want), next = now && (now.label || null) !== want ? acctEmail(want) : null;
+  return { cur, next: next !== cur ? next : null };
+}
+function refreshAgentLogin(id) {
+  const a = agents.get(id);
+  if (id === selectedId && a) document.getElementById('term-agent-name').textContent = termAgentLabel(a);
+  if (window.chatUi && chatUi.rerender) chatUi.rerender();
+}
+function termAgentLabel(a) { const lg = agentLogin(a); return [a.agentName ? '@' + a.agentName : '', lg && lg.cur ? lg.cur + (lg.next ? ' → ' + lg.next : '') : ''].filter(Boolean).join(' · '); }
 function showAgentMenu(e, id) {
   const a = agents.get(id);
   const folders = (a && agentFolders[a.cwd]) || [], cur = a && folderOf(folders, folderKey(a));
@@ -3165,11 +3301,7 @@ function showModelMenu(e, id) {
     btn.onclick = () => {
       menu.remove();
       if (isCurrent) return;
-      if (a && a.status === 'active') {
-        showToast('Agent must be idle to switch model');
-        return;
-      }
-      api.send({ type: 'termInput', id, data: '/model ' + m.id + '\r' });
+      sendWhenIdle(id, 'model', '/model ' + m.id);
     };
     list.appendChild(btn);
   }
@@ -3218,10 +3350,21 @@ function showEffortMenu(e, id) {
   showServerMenu(e, items);
 }
 function setEffort(id, level) {
-  const a = agents.get(id);
-  if (a && a.status === 'active') { showToast('Agent must be idle to change effort'); return; }
   agentEffort.set(id, level);
-  api.send({ type: 'termInput', id, data: '/effort ' + level + '\r' });
+  sendWhenIdle(id, 'effort', '/effort ' + level);
+}
+// A busy agent gets the command the moment its turn ends; a later pick of the same kind replaces it.
+const pendingCmds = new Map(); // agent id -> { model?, effort? }
+function sendWhenIdle(id, kind, cmd) {
+  if (agents.get(id)?.status !== 'active') { api.send({ type: 'termInput', id, data: cmd + '\r' }); return; }
+  pendingCmds.set(id, { ...pendingCmds.get(id), [kind]: cmd });
+  showToast(cmd + ' — runs when idle');
+}
+function flushPendingCmds(id) {
+  const p = pendingCmds.get(id);
+  if (!p) return;
+  pendingCmds.delete(id);
+  for (const cmd of Object.values(p)) api.send({ type: 'termInput', id, data: cmd + '\r' });
 }
 
 function openFolder(p) { api.send({ type: 'openFolder', path: p }); }
@@ -3353,6 +3496,7 @@ for (const ev of ['pointerup', 'pointercancel', 'dragend', 'blur']) window.addEv
   if (_renderHeld) { _renderHeld = false; setTimeout(scheduleRender); } // after the click handler runs
 });
 function render() {
+  syncClaudeChat();
   if (_dragId != null || _dragFolder != null || _dragTop != null) return; // never rebuild the list mid-drag — it cancels native drag-and-drop
   if (_renaming) return; // rebuilding would destroy the inline rename input
   if (_listPressed) { _renderHeld = true; return; }
@@ -3382,6 +3526,7 @@ function render() {
     if (!groups.has(cwd)) groups.set(cwd, []);
     groups.get(cwd).push([id, a]);
   }
+  for (const cwd of [...groups.keys()]) if (goneWorktree(cwd)) groups.delete(cwd); // a removed feature: only archived agents were left
 
   // Header badges
   let permC = 0, actC = 0, waitC = 0;
@@ -3463,6 +3608,7 @@ function render() {
       <span class="group-chevron">&#x25BC;</span>
       <div class="group-info${solo ? ' solo-info' : ''}" title="${escAttr(cwd)}">${nameHtml}<span class="group-count">${items.length}</span></div>
       ${wtStatus}
+      ${wtEntry && !solo ? wtSafeChip(wtStat.get(cwd), wtEntry.base || 'dev', cwd) : solo ? featureSafeChip(solo) : ''}
       ${wtServerBadge}
       ${serverBadges}
       <div class="group-menu-wrap">
@@ -4368,6 +4514,27 @@ function jumpPrompt(dir) {
   else x.terminal.scrollToLine(Math.max(0, promptLines[newIdx] - 1));
 }
 
+// ── Claude chat setting: claude.ai/code's chat over #conversation (claude-chat.js draws it, a native view) ──
+// Sends the rectangle whenever agent or size changes; main answers 'claudeChat' ok:false when the agent has no remote
+// session yet, and our chat stays. ponytail: the native view sits above HTML, so menus/dialogs over the chat hide under it.
+let claudeChatOn = false, _ccKey = '';
+function syncClaudeChat(force) {
+  const cv = document.getElementById('conversation'); if (!cv) return;
+  const r = cv.getBoundingClientRect();
+  // The view is native, drawn above all HTML: anything over the chat (Settings, a menu, a dialog) puts it away until it closes.
+  const covered = () => [[.5, .5], [.1, .1], [.9, .1], [.1, .9], [.9, .9]].some(([fx, fy]) => { const el = document.elementFromPoint(r.x + r.width * fx, r.y + r.height * fy); return el && !cv.contains(el); });
+  const on = claudeChatOn && selectedId != null && cv.classList.contains('open') && r.width > 0 && r.height > 0 && !covered();
+  const key = on ? [selectedId, r.x, r.y, r.width, r.height].map(Math.round).join() : '';
+  if (!force && key === _ccKey) return;
+  _ccKey = key;
+  if (!on) document.getElementById('term').classList.remove('cc');
+  api.send({ type: 'claudeChatShow', id: on ? selectedId : null, bounds: on ? { x: r.x, y: r.y, width: r.width, height: r.height } : null });
+}
+new ResizeObserver(() => syncClaudeChat()).observe(document.getElementById('conversation'));
+let _ccRaf = 0; // a modal or menu opening changes classes/styles somewhere: re-check once per frame
+new MutationObserver(() => { if (claudeChatOn && !_ccRaf) _ccRaf = requestAnimationFrame(() => { _ccRaf = 0; syncClaudeChat(); }); }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden'] });
+window.addEventListener('resize', () => syncClaudeChat());
+
 // ── Terminal / conversation tabs ───────────────────────
 function switchTermTab(tab) {
   if (tab !== termTab && selectedId != null) chatComposer.carryDraft(termTab, tab); // what you were typing comes along
@@ -4396,6 +4563,7 @@ function switchTermTab(tab) {
   updateScrollBtn();
   positionNameChip();
   updateDeadOverlay();
+  syncClaudeChat();
 }
 
 // The agent's event feed (prompts, replies, tools) — the world view's Conversation tab reads it.
@@ -4623,6 +4791,9 @@ window.addEventListener('blur', () => {
   // typing: a key went down in the last second, so this wasn't you clicking into the page; it's taken back even with no load
   if (a && a.matches && a.matches('textarea, input, [contenteditable="true"]')) api.send({ type: 'reclaimFocus', typing: Date.now() - _lastKeyAt < 1000 });
 });
+// A click in the app while an embedded view still holds the keyboard: Electron leaves the keyboard with the view, so the
+// reply box shows a caret but takes no keys until the window is deactivated and activated again (the Win key). Main hands it back.
+document.addEventListener('pointerdown', () => { if (!document.hasFocus()) api.send({ type: 'reclaimFocus', click: true }); }, true);
 
 // Fit on any resize of the terminal panel, container, or window
 let fitRaf = 0;
@@ -4736,7 +4907,7 @@ function handleAgentMsg(msg) {
       if (isNew && pendingPrefill && pendingPrefill.cwd === msg.cwd && Date.now() - pendingPrefill.at < 20000) { chatComposer.setDraft(msg.id, pendingPrefill.text); pendingPrefill = null; }
       if (msg.procAt) queueMicrotask(() => { const a = agents.get(msg.id); if (a) a.procAt = msg.procAt; });
       if (Array.isArray(msg.chatHides) && msg.chatHides.length) queueMicrotask(() => { const a = agents.get(msg.id); if (a) a.chatHides = msg.chatHides; }); // what edits and take-backs hid
-      if (isNew) agents.set(msg.id, { cwd: msg.cwd, status: 'idle', tools: new Map(), subTools: new Map(), prompt: '', prompts: [], promptNavIdx: -1, preview: '', spinnerText: '', stats: null, title: msg.title || '', customName: msg.customName || false, sessionId: msg.sessionId, createdAt: msg.createdAt || Date.now(), activeAt: null, servers: new Map(), compacting: false, agentName: msg.agentName || '', archived: msg.archived || false, archivedAt: msg.archivedAt || null, account: msg.account || null });
+      if (isNew) agents.set(msg.id, { cwd: msg.cwd, status: 'idle', tools: new Map(), subTools: new Map(), prompt: '', prompts: [], promptNavIdx: -1, preview: '', spinnerText: '', stats: null, title: msg.title || '', customName: msg.customName || false, sessionId: msg.sessionId, createdAt: msg.createdAt || Date.now(), activeAt: null, servers: new Map(), compacting: false, agentName: msg.agentName || '', archived: msg.archived || false, archivedAt: msg.archivedAt || null, account: msg.account || null, runAs: msg.runAs || null });
       if (msg.cwd) addKnownProject(msg.cwd);
       // An agent born from a quest's Attack on a building: the ticket is its from the first prompt.
       if (isNew && pendingAssign && pendingAssign.cwd === msg.cwd && Date.now() - pendingAssign.at < 20000) { const pt = clickupState.tasks.find(x => x.id === pendingAssign.taskId); assignTicket(pendingAssign.taskId, msg.id, msg.cwd); if (pt) setTimeout(() => api.send({ type: 'renameAgent', id: msg.id, name: '⚔ ' + pt.name.slice(0, 48), quiet: true }), 2000); pendingAssign = null; }
@@ -4793,7 +4964,7 @@ function handleAgentMsg(msg) {
       const closedCwd = agents.get(msg.id)?.cwd || '(unknown)';
       agents.delete(msg.id); destroyXterm(msg.id);
       refreshArchiveModal(closedCwd);
-      lastTermDataAt.delete(msg.id); agentEffort.delete(msg.id); _worldIdleSince.delete(msg.id); lastStatsKey.delete(msg.id); pastedImages.delete(msg.id); { const dt = _doneTimers.get(msg.id); if (dt) { clearTimeout(dt); _doneTimers.delete(msg.id); } } // per-agent bookkeeping goes with the agent
+      lastTermDataAt.delete(msg.id); agentEffort.delete(msg.id); _worldIdleSince.delete(msg.id); lastStatsKey.delete(msg.id); pendingCmds.delete(msg.id); pastedImages.delete(msg.id); { const dt = _doneTimers.get(msg.id); if (dt) { clearTimeout(dt); _doneTimers.delete(msg.id); } } // per-agent bookkeeping goes with the agent
       if (selectedId === msg.id) {
         // Auto-select next agent if available, otherwise close terminal
         const remaining = [...agents.entries()].filter(([, x]) => !x.archived).map(([i]) => i);
@@ -4820,6 +4991,7 @@ function handleAgentMsg(msg) {
         if (msg.status === 'active' && was !== 'active') a.activeAt = Date.now();
         // Finished while you were looking elsewhere: a dot on its card until you open it, and (in the Chat view) a toast that jumps there.
         if (msg.status === 'waiting' && was === 'active' && msg.id !== selectedId) { a.unread = true; if (termTab === 'conversation' && !worldView) chatUi.maybeDone(msg.id); } // in the agent list, and only once it has really finished
+        if (msg.status !== 'active') flushPendingCmds(msg.id);
         if (msg.status === 'waiting') {
           a.activeAt = null; a.tools.clear(); a.subTools.clear(); a.spinnerText = '';
         }
@@ -4876,6 +5048,7 @@ function handleAgentMsg(msg) {
       if (msg.stats.effort !== a.stats?.effort) agentEffort.delete(msg.id); a.stats = msg.stats; scheduleRender(); } break; }
     case 'folderSelected': addAgent(msg.path); break;
     case 'focused': selectedId = msg.id; scheduleRender(); break;
+    case 'claudeChat': document.getElementById('term').classList.toggle('cc', !!msg.ok && msg.id === selectedId); break;
     case 'focusFromNotification': focusAgent(msg.id); break;
     case 'settings': applySettings(msg.settings); renderBookmarks(msg.settings.bookmarks || []); break;
     case 'toast': showToast(msg.text + (msg.redo ? ' · Redo' : ''), msg.redo ? () => api.send({ type: 'undoTurn', cwd: msg.redo.cwd, edits: msg.redo.edits }) : undefined); break; // Undo this turn: Redo on the toast
@@ -4978,10 +5151,22 @@ function handleAgentMsg(msg) {
         onclick: () => { setUpdateBtn({ label: 'Updating…', busy: true }); api.send({ type: 'gitPull' }); } });
       break;
     }
+    // Source checkout: what's waiting to push (push-core.js). A check when there's nothing; a click ships it.
+    case 'gitLocal': {
+      const b = document.getElementById('push-btn'); if (!b) break; // main skips this tick while a push runs, so the next one ends the busy state
+      const has = msg.plan !== 'none';
+      b.style.display = ''; b.className = 'hdr-btn ' + (has ? 'has' : 'clean'); b.disabled = !has;
+      b.innerHTML = has ? '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg><span>Push</span><span class="push-n">' + escapeHtml(msg.summary) + '</span>'
+        : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+      b.title = !has ? 'Nothing to push' : (msg.plan === 'push' ? 'Push to master' : 'Commit and push to master')
+        + (msg.log && msg.log.length ? '\n\n' + msg.log.map(l => '• ' + l).join('\n') : '');
+      b.onclick = () => { b.classList.add('busy'); b.disabled = true; b.innerHTML = '<span class="setup-spin"></span><span>Pushing…</span>'; api.send({ type: 'gitPush' }); };
+      break;
+    }
     case 'gitUpdateProgress': setUpdateBtn({ label: msg.text, busy: true }); break;
     case 'gitUpdateResult': {
       if (updBtnArgs) setUpdateBtn(updBtnArgs);
-      if (!msg.ok) alert('Update failed\n\n' + (msg.error || 'unknown error'));
+      if (!msg.ok && msg.error !== 'Already up to date.') showToast('Update failed: ' + (msg.error || 'unknown error'));
       break;
     }
     case 'prActionError': {
@@ -5005,7 +5190,8 @@ function handleAgentMsg(msg) {
     case 'clipboardImageSaved': chatComposer.onImageSaved(msg); break;
     case 'repoChecks': onRepoChecks(msg.checks); break;
     case 'worktreeRemovePlan': onRemovePlan(msg); break;
-    case 'agentSteps': case 'bgTail': case 'gitDiff': case 'filePeek': case 'gitReverted': case 'cliSent': case 'sendFailed': chatUi.onMsg(msg); break;
+    case 'worktreeStatus': onWorktreeStatus(msg); break;
+    case 'agentSteps': case 'bgTail': case 'filePeek': case 'gitReverted': case 'cliSent': case 'sendFailed': chatUi.onMsg(msg); break;
     case 'searchResults': renderSearchResults(msg.results, msg.query); break;
     case 'timelineEvent': handleTimelineEvent(msg); break;
     case 'usage': handleUsage(msg.usage); renderUsageModal(); break;
@@ -5013,7 +5199,8 @@ function handleAgentMsg(msg) {
     case 'usageHistory': if ((msg.label || '') === (usageView || '')) handleUsageHistory(msg.points, msg.since); break;
     case 'usageStamped': if (usageModalKey) getUsageHist(0); break;
     case 'accountInfo': handleAccountInfo(msg); break;
-    case 'agentAccount': { const a = agents.get(msg.id); if (a) { a.account = msg.account; if (selectedId === msg.id) document.getElementById('term-agent-name').textContent = termAgentLabel(a); } break; }
+    case 'agentAccount': { const a = agents.get(msg.id); if (a) { a.account = msg.account; refreshAgentLogin(msg.id); } break; }
+    case 'agentRunAs': { const a = agents.get(msg.id); if (a) { a.runAs = msg.runAs || null; refreshAgentLogin(msg.id); } break; }
     case 'accountUsage': otherUsage[msg.label] = msg.usage; scheduleRender(); if (msg.label === usageView) { getUsageHist(usageHistAll ? 0 : Date.now() - 8 * 86400000); renderUsageModal(); } break;
     case 'accountLoginComplete': api.send({ type: 'saveAccount' }); api.send({ type: 'setupRecheck' }); break;
     case 'peersState': { peersState = msg; renderPeersSec(); if (worldView) scheduleRender(); break; }
@@ -5132,6 +5319,7 @@ function handleAccountInfo(msg) {
     btn.title = 'No credentials — run claude in a terminal to login';
   }
   scheduleRender(); // the usage bar's login switcher
+  if (selectedId != null) refreshAgentLogin(selectedId); // every unpinned chat's account chip follows the main login
 }
 
 // Kebab on the usage bar: whose usage it shows. Picking a login only changes the view, not the active login.
@@ -5200,7 +5388,21 @@ function showAccountMenu(e) {
     const name = document.createElement('span');
     name.style.cssText = 'flex:1;white-space:nowrap;';
     name.textContent = acct.email || acct.label;
+    if (/^(team|enterprise)$/.test(acct.meta?.subscriptionType || '')) { // an org login: briefcase
+      const work = document.createElement('span');
+      work.title = 'Work (' + acct.meta.subscriptionType + ')';
+      work.style.cssText = 'display:inline-flex;vertical-align:-2px;margin-left:6px;opacity:.75;';
+      work.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2M2 13h20"/></svg>';
+      name.append(work);
+    }
     const tools = [];
+    if (acct.signedIn === false) {
+      name.style.opacity = '.5';
+      const pill = document.createElement('span');
+      pill.textContent = 'Sign in';
+      pill.style.cssText = 'font-size:10px;padding:1px 6px;border-radius:8px;color:var(--yellow);border:1px solid currentColor;flex:none;';
+      row.append(dot, name, pill); row.title = 'Not signed in';
+    }
     if (!isActive) {
       const x = document.createElement('button');
       x.textContent = '×'; x.title = 'Remove';
@@ -5208,7 +5410,7 @@ function showAccountMenu(e) {
       x.onclick = (ev) => { ev.stopPropagation(); menu.remove(); api.send({ type: 'removeAccount', label: acct.label }); };
       tools.push(x);
     }
-    row.append(dot, name, ...tools);
+    if (!row.childNodes.length) row.append(dot, name); row.append(...tools);
     row.addEventListener('mouseenter', () => { row.style.background = 'rgba(205,214,244,.06)'; tools.forEach(t => { t.style.opacity = '1'; }); });
     row.addEventListener('mouseleave', () => { row.style.background = 'none'; tools.forEach(t => { t.style.opacity = '0'; }); });
     if (!isActive) row.onclick = () => { menu.remove(); api.send({ type: 'switchAccount', label: acct.label }); };
@@ -5587,6 +5789,7 @@ function applySettings(s) {
     if (chk) chk.checked = bypassPermissions;
   }
   if (s.remoteControl !== undefined) document.getElementById('chk-remote-control').checked = s.remoteControl;
+  claudeChatOn = !!s.claudeChat; document.getElementById('chk-claude-chat').checked = claudeChatOn; syncClaudeChat(true);
   document.getElementById('chk-terminals-in-app').checked = s.terminalsInApp !== false;
   if (s.englishOnFocus !== undefined) document.getElementById('chk-english-focus').checked = s.englishOnFocus;
   if (s.cpuSaving !== undefined) document.getElementById('chk-cpu-saving').checked = s.cpuSaving;
@@ -5619,7 +5822,7 @@ function applySettings(s) {
     if (chatOpenKey && document.getElementById('chat-panel')) renderChatMsgs();
   }
   if (s.knownProjects) { for (const d of s.knownProjects) knownProjects.add(d); scheduleRender(); }
-  if (s.worktrees) { worktrees = s.worktrees; scheduleRender(); } // a feature's repo stays inside the feature, not in the project list
+  if (s.worktrees) { worktrees = s.worktrees; dropGoneWorktreeFolders(); scheduleRender(); } // a feature's repo stays inside the feature, not in the project list
   if (s.projects) projects = s.projects;
   if (s.lastFeatureRepos) lastFeatureRepos = s.lastFeatureRepos;
   if (s.prCollapsed) prCollapsed = new Set(s.prCollapsed);
@@ -7419,7 +7622,8 @@ let questOpen = null; // { id, task, base, body, error }
 function copyLink(url) { try { navigator.clipboard.writeText(url).then(() => showToast('Link copied'), () => showToast('Could not copy')); } catch { showToast('Could not copy'); } }
 function openQuest(task, base) { questOpen = { id: task.id, task, base: base || null, body: null, error: null, comments: null, commentsError: null, replyTo: null, draft: '' }; if (!questLogOpen) toggleQuestLog(true); else renderQuestLog(); renderQuest(); api.send({ type: 'clickupTask', id: task.id }); api.send({ type: 'clickupComments', id: task.id }); if (!questMembers) api.send({ type: 'clickupMembers' }); if (task.list && task.list.id && !questStatuses[task.list.id]) api.send({ type: 'clickupStatuses', listId: task.list.id }); }
 function closeQuest() { toggleQuestLog(false); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (questView) closeQuestView(); else if (questLogOpen) toggleQuestLog(false); } else if (questView && e.key === 'ArrowLeft') questViewStep(-1); else if (questView && e.key === 'ArrowRight') questViewStep(1); });
+const questZoom = imageZoom(document.getElementById('quest-view'));
+document.addEventListener('keydown', e => { if (questView && questZoom.key(e)) return; if (e.key === 'Escape') { if (questView) closeQuestView(); else if (questLogOpen) toggleQuestLog(false); } else if (questView && e.key === 'ArrowLeft') questViewStep(-1); else if (questView && e.key === 'ArrowRight') questViewStep(1); });
 // What an attachment is, from any evidence ClickUp gives: MIME, extension field, or the name or URL itself.
 const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|tiff?)(\?|#|$)/i, VID_EXT = /\.(mp4|webm|mov|m4v|ogv|mkv)(\?|#|$)/i;
 const questKind = a => { const mime = String(a.mime || ''), ext = String(a.ext || '').toLowerCase(); if (/^image\//.test(mime) || /^(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|tiff?)$/.test(ext) || IMG_EXT.test(a.title || '') || IMG_EXT.test(a.url || '')) return 'image'; if (/^video\//.test(mime) || /^(mp4|webm|mov|m4v|ogv|mkv)$/.test(ext) || VID_EXT.test(a.title || '') || VID_EXT.test(a.url || '')) return 'video'; return 'file'; };

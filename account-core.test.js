@@ -48,10 +48,52 @@ assert.ok(refreshScope({}).includes('user:inference'));
 
 // The CLI is really logged in as another saved login (a /login, a lost refresh): that login is the active one.
 {
-  const { realActive } = require('./account-core');
-  const d = { activeLabel: 'b', accounts: [{ label: 'a', email: 'a@x' }, { label: 'b', email: 'b@x' }] };
-  assert.strictEqual(realActive(d, 'a@x'), 'a');
-  assert.strictEqual(realActive(d, 'B@x'), null); // already right
-  assert.strictEqual(realActive(d, 'c@x'), null); // unsaved login: leave it
-  assert.strictEqual(realActive(d, null), null);
+  const { reconcileLogins } = require('./account-core');
+  const d = () => ({ activeLabel: 'b', accounts: [{ label: 'a', email: 'a@x' }, { label: 'b', email: 'b@x' }] });
+  let x = d(); assert.strictEqual(reconcileLogins(x, 'A@x', {}), true); assert.strictEqual(x.activeLabel, 'a');
+  x = d(); assert.strictEqual(reconcileLogins(x, 'b@x', {}), false); // already right
+  x = d(); assert.strictEqual(reconcileLogins(x, 'c@x', {}), false); // unsaved login: leave it
+  x = d(); assert.strictEqual(reconcileLogins(x, null, {}), false);
+}
+
+// Crossed saved logins (the bug: both bars showed one login): each token goes back to its owner.
+{
+  const { reconcileLogins } = require('./account-core');
+  const c = (t) => ({ claudeAiOauth: { accessToken: t, refreshToken: 'r' + t } });
+  const x = { activeLabel: 'b', accounts: [
+    { label: 'a', email: 'a@x', credentials: c('B1'), usageToken: { accessToken: 'A2' } },
+    { label: 'b', email: 'b@x', credentials: c('A1'), usageToken: { accessToken: 'A1' } },
+  ] };
+  const who = { A1: 'a@x', A2: 'a@x', B1: 'B@x' };
+  assert.strictEqual(reconcileLogins(x, 'a@x', who), true);
+  assert.strictEqual(x.activeLabel, 'a');
+  assert.strictEqual(x.accounts[0].credentials.claudeAiOauth.accessToken, 'A1');
+  assert.strictEqual(x.accounts[0].usageToken.accessToken, 'A2'); // its own: kept
+  assert.strictEqual(x.accounts[1].credentials.claudeAiOauth.accessToken, 'B1');
+  assert.strictEqual(x.accounts[1].usageToken, undefined); // a's token, b has no other: dropped, re-minted from B1
+  assert.strictEqual(reconcileLogins(x, 'a@x', who), false); // settled
+  // unknown owners (expired, offline) are left alone
+  const y = { activeLabel: 'a', accounts: [{ label: 'a', email: 'a@x', credentials: c('Z') }] };
+  assert.strictEqual(reconcileLogins(y, null, {}), false);
+  assert.strictEqual(y.accounts[0].credentials.claudeAiOauth.accessToken, 'Z');
+}
+
+// labelOf: the saved login an email is, by email (case-insensitive) or by label when no email is saved.
+{
+  const { labelOf } = require('./account-core');
+  const d = { accounts: [{ label: 'a@x' }, { label: 'main', email: 'B@x' }] };
+  assert.strictEqual(labelOf(d, 'A@X'), 'a@x');
+  assert.strictEqual(labelOf(d, 'b@x'), 'main');
+  assert.strictEqual(labelOf(d, 'c@x'), null);
+  assert.strictEqual(labelOf(d, null), null);
+}
+
+// needsSignIn: a saved login with no credentials (reconcileLogins dropped another login's) or with another account's.
+{
+  const { needsSignIn } = require('./account-core');
+  const cred = { claudeAiOauth: { accessToken: 'T' } }, d = { accounts: [{ label: 'a@x', credentials: cred }, { label: 'b@x' }] };
+  assert.strictEqual(needsSignIn(d, d.accounts[0], 'a@x'), false);
+  assert.strictEqual(needsSignIn(d, d.accounts[0], null), false); // offline: trust what is saved
+  assert.strictEqual(needsSignIn(d, d.accounts[0], 'b@x'), true);
+  assert.strictEqual(needsSignIn(d, d.accounts[1], null), true);
 }

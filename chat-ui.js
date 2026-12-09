@@ -24,6 +24,7 @@
     chev: svg('<path d="m9 6 6 6-6 6"/>', 'ic chev'),
     copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
     check: svg('<path d="m5 12 5 5 9-10"/>'),
+    user: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
     shield: svg('<path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/>'),
     diff: svg('<path d="M12 3v18"/><path d="M5 8h4M7 6v4"/><path d="M15 16h4"/><rect x="3" y="3" width="18" height="18" rx="2"/>'),
     artifact: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M7 6.5h.01M10 6.5h.01"/><path d="m10 13-2 2 2 2M14 13l2 2-2 2"/>'),
@@ -105,7 +106,7 @@
     return !byName.size ? html : html.replace(/(^|[^\w@&;])@([A-Za-z][A-Za-z0-9]*)(?![\w@])/g, (m, pre, n) => {
       const hit = byName.get(n.toLowerCase()); if (!hit) return m;
       const [id, a] = hit;
-      return pre + '<button type="button" class="ment" style="--h:' + [...a.agentName].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7) + '" data-goto-agent="' + id + '">@' + escH(a.agentName) + '</button>';
+      return pre + chip(id, a, [...a.agentName].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7), m.slice(pre.length));
     });
   }
   const tagChips = (text, own) => inlineRich(mentionChips(escH(text)), own);
@@ -159,6 +160,17 @@
   function artifactCard(ev, url) {
     const a = ev.args || {}, title = a.title || baseName(a.file_path) || 'Artifact', id = url.split('/').pop();
     return `<div class="art-card" data-tid="${escH(ev.toolId)}"><div class="ac-ic">${ICON.artifact}</div><div class="ac-t"><b>${escH(title)}</b>${a.description ? `<small>${escH(a.description)}</small>` : ''}<span class="ac-u">claude.ai · ${escH(id.slice(0, 8))}</span></div><div class="ac-b"><button type="button" class="primary" data-art-open="${escH(url)}">Open</button><button type="button" class="ic-only" data-art-copy="${escH(url)}" title="Copy link" aria-label="Copy link">${ICON.copy}</button></div></div>`;
+  }
+  // Files an agent sent you (SendUserFile): its caption, its pictures large in the thread (a click opens them full size),
+  // any other file as a chip. A relative path is under the agent's folder.
+  const IMG_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+  const sentFiles = (ev, cwd) => ((ev.args || {}).files || []).map(f => /^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/])/.test(f) || !cwd ? f : String(cwd).replace(/[\\/]+$/, '') + (String(cwd).includes('\\') ? '\\' : '/') + f.replace(/^\.[\\/]/, ''));
+  function sentFilesHtml(ev, cwd) {
+    const a = ev.args || {}, files = sentFiles(ev, cwd); if (!files.length) return '';
+    const imgs = files.filter(f => IMG_FILE.test(f)), rest = files.filter(f => !IMG_FILE.test(f));
+    return `<div class="msg ai sent-files" data-tid="${escH(ev.toolId)}">${a.caption ? `<div class="md">${md(a.caption, cwd)}</div>` : ''}`
+      + (imgs.length ? `<div class="imgs">${imgs.map(f => `<img src="${escH(fileUrl(f))}" alt="${escH(baseName(f))}" title="${escH(f)}" loading="lazy">`).join('')}</div>` : '')
+      + (rest.length ? `<div class="md sf-files">${rest.map(f => pathChip(escH(f)) || `<code>${escH(f)}</code>`).join('')}</div>` : '') + '</div>';
   }
   // ── Inline visuals (an agent's show_visual call, a ```html-visual block): live HTML in a sandboxed frame, variants as
   // tabs. The block's html is only the frame's chrome and never changes, so a redraw doesn't rebuild it (and reload the
@@ -242,6 +254,9 @@
     return '<ul class="todos">' + todos.map(t => `<li class="${escH(t.status)}">${t.status === 'completed' ? ICON.check : '<span class="box"></span>'}<span>${escH(t.text)}</span></li>`).join('') + '</ul>';
   }
   // One call: icon · verb · target · (+add −del) · chevron, opening to its command/output, diff, plan or answer.
+  // Pictures a call returned, small at the right of its row (a click opens one full size): a Read's from its file.
+  const toolImgs = (ev, done) => { if (!done || !done.img || done.err) return []; const f = (ev.args || {}).file_path; return ev.name === 'Read' && f && IMG_FILE.test(f) ? [fileUrl(f)] : done.imgs || []; };
+  const tthumbs = (srcs) => srcs.length ? `<span class="imgs tthumbs">${srcs.slice(0, 3).map(s => `<img src="${escH(s)}" alt="" loading="lazy">`).join('')}</span>` : '';
   function toolRow(ev, done, cwd) {
     const c = toolCache.get(ev); if (c && c[0] === done) return c[1];
     const running = !done && !!ev.toolId, a = ev.args || {}, v = toolView(ev, running), err = !!(done && done.err);
@@ -256,8 +271,9 @@
     else if (out) body = `<pre class="out${err ? ' err' : ''}">${termHtml(out)}</pre>`;
     const cls = `trow k-${v.kind}${running ? ' running' : ''}${err && !declined ? ' err' : declined ? ' declined' : ''}${ev.type === 'subtask' ? ' sub' : ''}`;
     const head = `${declined ? ICON.ban : ICON[v.kind] || ICON.tool}<span class="verb">${declined ? 'Declined' : escH(v.verb)}</span>${v.target ? `<span class="tgt${v.mono ? ' mono' : ''}" title="${escH(v.target)}">${escH(v.target)}</span>` : ''}${stat}${running && ev.ts ? `<span class="el" data-t="${Date.parse(ev.ts)}"></span>` : ''}`;
+    const th = tthumbs(toolImgs(ev, done));
     const h = v.kind === 'agent' ? `<div class="${cls}" data-agent-tid="${escH(ev.toolId || '')}" role="button" tabindex="0" title="Show its steps"><div class="sumrow">${head}${ICON.chev}</div></div>`
-      : body ? `<details class="${cls}" data-tid="${escH(ev.toolId || '')}"><summary>${head}${ICON.chev}</summary><div class="tbody">${body}</div></details>` : `<div class="${cls}"><div class="sumrow">${head}</div></div>`;
+      : body ? `<details class="${cls}" data-tid="${escH(ev.toolId || '')}"><summary>${head}${ICON.chev}${th}</summary><div class="tbody">${body}</div></details>` : `<div class="${cls}"><div class="sumrow">${head}${th}</div></div>`;
     toolCache.set(ev, [done, h]);
     return h;
   }
@@ -271,7 +287,7 @@
     // While a call runs the line names it ("Running npm test"), with a dot; once all are done, the summary.
     const live = [...tools].reverse().find(ev => ev.toolId && !doneBy.get(ev.toolId)), lv = live && toolView(live, true);
     const label = lv ? `${escH(lv.verb)}${lv.target ? ` <span class="mono">${escH(lv.target)}</span>` : ''}` : escH(groupSummary(tools));
-    return done(`<div class="tools"><details class="tgroup${live ? ' running' : ''}" data-tid="g:${escH(tools[0].toolId || '')}"><summary>${live ? '<span class="dot"></span>' : ''}<span class="gl">${label}</span>${errs ? `<span class="errs">${errs} failed</span>` : ''}${ICON.chev}</summary><div class="tlist">${rows.join('')}</div></details></div>`);
+    return done(`<div class="tools"><details class="tgroup${live ? ' running' : ''}" data-tid="g:${escH(tools[0].toolId || '')}"><summary>${live ? '<span class="dot"></span>' : ''}<span class="gl">${label}</span>${errs ? `<span class="errs">${errs} failed</span>` : ''}${ICON.chev}${tthumbs(tools.flatMap(ev => toolImgs(ev, doneBy.get(ev.toolId))))}</summary><div class="tlist">${rows.join('')}</div></details></div>`);
   }
 
   function msgHtml(ev, i, cwd) {
@@ -310,7 +326,7 @@
     }
     else if (ev.type === 'apierror') { // overload, login trouble: a card that says so, with Retry
       const limit = /limit|rate/i.test(ev.kind + ' ' + ev.text);
-      h = `<div class="msg apierr" data-i="${i}"><div class="card err" role="alert">${'<div class="card-h">' + ICON.alert}<span>${limit ? 'Usage limit reached' : 'Request failed'}</span></div><p>${escH(ev.text)}</p><div class="btns"><button type="button" data-act="retry">Retry</button></div></div></div>`;
+      h = `<div class="msg apierr" data-i="${i}"><div class="card err" role="alert">${'<div class="card-h">' + ICON.alert}<span>${limit ? 'Usage limit reached' : 'Request failed'}</span></div><p>${escH(ev.text)}</p><div class="btns">${/\/login|authentication/i.test(ev.kind + ' ' + ev.text) ? '<button type="button" class="primary" data-act="switch-acct">Log in</button>' : ''}<button type="button" data-act="retry">Retry</button></div></div></div>`; // login expired: Log in runs the CLI's /login, whose card opens the browser
     }
     else h = '';
     if (mdReady || ev.type !== 'text') cache.set(ev, [i, h]);
@@ -384,7 +400,20 @@
   const KEEP_TURNS = 10;
   const foldAt = new Map(); let holdFold = null; // id → first event shown last paint; the agent being read scrolled up
   const expanded = new Set(); // agent ids whose earlier turns are open
+  // Every picture in the chat, in thread order (folded earlier turns too): the lightbox's ← / → step through them.
+  let gallery = [];
+  function galleryOf(evs, doneBy, cwd) {
+    const g = [];
+    for (const ev of evs) {
+      if (ev.type === 'prompt') g.push(...promptSrcs(ev));
+      else if (ev.type === 'images') g.push(...(ev.paths || []).map(fileUrl));
+      else if (ev.type === 'tool' && ev.name === 'SendUserFile') { const d = doneBy.get(ev.toolId); if (d && !d.err) g.push(...sentFiles(ev, cwd).filter(f => IMG_FILE.test(f)).map(fileUrl)); }
+      else if (ev.type === 'tool') g.push(...toolImgs(ev, doneBy.get(ev.toolId)));
+    }
+    return g;
+  }
   function blocks(evs, doneBy, cwd, id) {
+    if (id === selectedId) gallery = galleryOf(evs, doneBy, cwd);
     const out = []; let run = [], textAt = -1, turn = null, open = false, lastPrompt = null, lastPromptAt = -1;
     // The CLI writes one record per block of a reply, each with the whole reply's usage: count each reply once.
     const seenU = new Set(), once = (e) => e.u && !(e.u.id && (seenU.has(e.u.id) || !seenU.add(e.u.id)));
@@ -433,6 +462,8 @@
       if (t === 'tool' && ev.name === 'Artifact' && !((ev.args || {}).action || 'publish').match(/^(quickstart|read|list|delete|pin|unpin)$/) && doneBy.get(ev.toolId) && doneBy.get(ev.toolId).artifactUrl) { flush(); out.push(artifactCard(ev, doneBy.get(ev.toolId).artifactUrl)); open = true; return; }
       // An inline visual (show_visual) is drawn in the thread, not folded into a run of calls.
       if (t === 'tool' && isVisualTool(ev.name)) { const vh = visualHtml(ev); if (vh) { flush(); out.push(vh); open = true; return; } }
+      // Files sent to you (SendUserFile): once delivered, shown in the thread like a reply. A failed send stays a row.
+      if (t === 'tool' && ev.name === 'SendUserFile' && doneBy.get(ev.toolId) && !doneBy.get(ev.toolId).err) { const sh = sentFilesHtml(ev, cwd); if (sh) { flush(); out.push(sh); open = true; return; } }
       if (t === 'tool' || t === 'subtask') { run.push(ev); open = true; return; }
       if (t === 'bgdone' && ev.text) { if (turn) close(); flush(); out.push(msgHtml({ type: 'note', text: ev.text }, i, cwd)); return; } // the CLI's "Background command "x" completed" line; it opens a turn, after the last one's footer
       if (t === 'tool_done' || t === 'mode' || t === 'bgdone' || t === 'queue') return;
@@ -632,10 +663,13 @@
     const tabs = tabRow ? [...tabRow.matchAll(/(\[[ x✓✔×]?\]|[☐☒☑✓✔])\s*(.+?)(?=\s{2,}|\s*(?:\[|[☐☒☑✓✔√→])|\s*$)/g)].map(m => ({ done: !/^(\[ ?\]|☐)$/.test(m[1]), label: m[2].trim() })).filter(x => x.label && !/^Submit$/i.test(x.label)) : [];
     // An answer you already gave is ticked ("Small fix ✔"). A typed one replaces "Type something." in its row, the one
     // just above "Chat about this": it is still that row, holding your text.
-    const opts = options.filter(Boolean);
+    const opts = multiFreeRow(options.filter(Boolean));
     for (const o of opts) { const m = /^(.*?)\s*[✔✓√]$/.exec(o.label); if (m && m[1]) { o.label = m[1]; o.chosen = true; } }
     const chat = opts.findIndex(o => o.sep && /^chat about this/i.test(o.label)), t = chat > 0 && !opts[chat].bare && opts[chat - 1]; // with previews (a bare "Chat about this") there's no typing row
     if (t && !opts.some(o => /^(type something|other)\b/i.test(o.label)) && !isBox(t.label)) { t.typed = t.label; t.label = 'Type something.'; }
+    // The review step of newer CLIs has no question line ("Review your answers", the answers, then "1. Submit answers"):
+    // it read as no question, and the card fell back to the first one, to be answered again.
+    if (opts[0] && /^submit answers$/i.test(opts[0].label) && rows.some(r => /review your answers/i.test(r))) q.splice(0, q.length, 'Ready to submit your answers?');
     return { question: q.join(' ').replace(/^[?❓\s]+/, ''), options: opts, focus, pf, preview: preview.join('\n').replace(/\s+$/, ''), dialog: first >= 0 && (dialog || menuLast), tabs };
   }
   // The CLI's rewind list (Esc Esc): each earlier prompt, the change made after it ("2 files changed +83") and which
@@ -760,10 +794,10 @@
     // The review's body, as the CLI draws it: "⚠ You have not answered all questions", then "● question" / "→ answer".
     let rv = '';
     if (review) {
-      const rows = screenOf(selectedId, 40, true) || [], from = rows.findIndex(r => /review your answers/i.test(r)), to = rows.findIndex((r, i) => i > from && /submit your answers/i.test(r));
+      const rows = screenOf(selectedId, 40, true) || [], from = rows.findIndex(r => /review your answers/i.test(r)), to = rows.findIndex((r, i) => i > from && /submit your answers|^\s*[❯›>]?\s*1\.\s+Submit answers/i.test(r));
       // a question can sit in a left rule and wrap: its next row ("│   tool right away?") continues it
-      const body = from >= 0 && to > from ? rows.slice(from + 1, to).map(r => r.replace(/^\s*[│┃]/, '').trim()).filter(Boolean).reduce((acc, r) => { if (acc.length && !/^[●⚠→]/.test(r)) acc[acc.length - 1] += ' ' + r; else acc.push(r); return acc; }, []) : [];
-      rv = body.length ? `<div class="ask-review">${body.map(r => /^⚠/.test(r) ? `<div class="warn">${escH(r.replace(/^⚠\s*/, ''))}</div>` : /^→/.test(r) ? `<div class="ans">${escH(r.replace(/^→\s*/, ''))}</div>` : `<div class="rq">${escH(r.replace(/^●\s*/, ''))}</div>`).join('')}</div>` : '';
+      const body = from >= 0 && to > from ? rows.slice(from + 1, to).map(r => r.replace(/^\s*[│┃]/, '').trim()).filter(Boolean).reduce((acc, r, _i, all) => { if (acc.length && !/^[●⚠→]/.test(r) && !(/^→|questions are unanswered/i.test(acc[acc.length - 1]) && !all.some(x => /^●/.test(x)))) acc[acc.length - 1] += ' ' + r; else acc.push(r); return acc; }, []) : []; // newer CLIs draw the question bare (no ●): the row after an answer is the next question
+      rv = body.length ? `<div class="ask-review">${body.map(r => /^⚠|questions are unanswered/i.test(r) ? `<div class="warn">${escH(r.replace(/^⚠\s*/, ''))}</div>` : /^→/.test(r) ? `<div class="ans">${escH(r.replace(/^→\s*/, ''))}</div>` : `<div class="rq">${escH(r.replace(/^●\s*/, ''))}</div>`).join('')}</div>` : '';
     }
     const pv = prevHtml(q, s, a); // with previews the CLI lists labels only, no descriptions
     const hd = tabs || review ? '' : String((hq && hq.header) || a.header || '').trim(); // one question's chip (the CLI's "[ ] Solution")
@@ -971,7 +1005,7 @@
     const since = (e) => e.ts ? escH(dur(now - Date.parse(e.ts))) : '';
     // Monitor watches until their final task-notification (one with a <status>).
     const mons = evs.filter((e, k) => k > cut && e.type === 'tool' && doneBy.get(e.toolId) && doneBy.get(e.toolId).monId && !ended.has(doneBy.get(e.toolId).monId));
-    dockCount = { agents: bg.length, shells: shells.length, monitors: mons.length };
+    dockCount = { agents: bg.length, shells: shells.length + ownShellAgents(evs, cut), monitors: mons.length }; // an agent waiting on its own shell: the CLI counts that shell
     dockHtml = shells.map(e => { const d = doneBy.get(e.toolId), a2 = e.args || {}, name = a2.description || a2.command || 'Background shell';
       return `<button type="button" role="menuitem" class="bga bgsh" data-bgout="${escH(d.bgOut)}" data-bgname="${escH(name)}" data-cmd="${escH(a2.command || '')}">${ICON.cmd}<span class="bga-n">${escH(name)}</span><span class="bga-t" data-live="s${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('')
       + mons.map(e => `<button type="button" role="menuitem" class="bga">${ICON.cmd}<span class="bga-n">${escH((e.args || {}).description || 'Monitor')}</span><span class="bga-t" data-live="m${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`).join('')
@@ -1131,6 +1165,25 @@
     const h = m.getBoundingClientRect();
     m.style.top = Math.max(8, r.top - h.height - 8) + 'px'; m.style.left = Math.max(8, Math.min(r.right - h.width, innerWidth - h.width - 8)) + 'px';
   }
+  // An account's avatar: the email's first letter on a hue of its own, so each login is told apart at a glance.
+  const acctHue = (e) => [...e].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  const acctAv = (e) => `<i class="av" style="--h:${acctHue(e)}">${escH(e[0].toUpperCase())}</i>`;
+  // The account chip's menu: every saved login, a check on the one this chat runs on (or is moving to); a pick = Run as.
+  function closeAcctMenu() { document.getElementById('chat-acct-menu')?.remove(); }
+  function openAccountMenu(chip) {
+    if (document.getElementById('chat-acct-menu')) return closeAcctMenu();
+    const a = agents.get(selectedId), info = (typeof _accountInfo !== 'undefined' && _accountInfo) || {}, accts = info.accounts || [];
+    if (!a || !accts.length) return;
+    const want = a.account || info.activeLabel;
+    const m = document.createElement('div'); m.id = 'chat-acct-menu'; m.setAttribute('role', 'menu');
+    m.innerHTML = '<div class="mm-k">Claude account</div>' + accts.map(x => { const e = x.email || x.label, on = x.label === want;
+      return `<button type="button" role="menuitemradio" aria-checked="${on}" class="mm-i${on ? ' on' : ''}" data-acct="${escH(x.label)}">${acctAv(e)}<span>${escH(e)}</span>${on ? ICON.check : ''}</button>`; }).join('');
+    const o = document.getElementById('term-order'); o.appendChild(m);
+    const r = chip.getBoundingClientRect(), ob = o.getBoundingClientRect();
+    m.style.left = Math.max(0, Math.min(r.right - ob.left - m.offsetWidth, ob.width - m.offsetWidth)) + 'px';
+    m.addEventListener('click', (e) => { const b = e.target.closest('[data-acct]'); if (!b) return; closeAcctMenu(); if (b.dataset.acct !== want) api.send({ type: 'setAgentAccount', id: selectedId, label: b.dataset.acct }); });
+    setTimeout(() => document.addEventListener('mousedown', function off(e) { if (!m.contains(e.target) && !e.target.closest('.chip.acct')) closeAcctMenu(); document.removeEventListener('mousedown', off, true); }, true), 0);
+  }
   // Send a message (yours or a reply) to another agent: it arrives there as your message.
   function openFwdMenu(btn, text) {
     document.getElementById('chat-fwd-menu')?.remove();
@@ -1158,18 +1211,18 @@
 
   // ── Composer chips: permission mode (opens the mode menu), model · effort, context used ──
   function chipsHtml(a, mode) {
-    const s = a.stats || {}, m = MODES[mode] || null;
+    const s = a.stats || {}, m = MODES[mode] || null, lg = typeof agentLogin === 'function' ? agentLogin(a) : null;
     const win = typeof ctxWindow === 'function' ? ctxWindow(s.modelFamily, s.ctxTok) : 200000;
     const pct = s.ctxTok ? Math.min(100, Math.round(s.ctxTok / win * 100)) : 0, r = 7, c = 2 * Math.PI * r;
     const model = String(s.model || '').replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^\w/, x => x.toUpperCase());
     return (m ? `<button type="button" class="chip mode m-${m[1]}" data-act="mode" data-mode-cur="${escH(mode)}" aria-haspopup="menu" title="Permission mode">${ICON.shield}<span class="l">${m[0]}</span><span class="s">${m[2]}</span></button>` : '')
-      // Everything uncommitted in the folder, one click away.
-      + `<button type="button" class="chip icon" data-act="session-changes" title="Uncommitted changes in this folder">${ICON.diff}<span class="l">Changes</span></button>`
       + '<span class="grow"></span>'
       // Its @name, as the terminal shows it bottom-right: click copies it, to mention this agent (and its chat) elsewhere.
       + (a.agentName ? `<button type="button" class="chip name" data-act="copy-name" data-name="${escH(a.agentName)}" title="Copy @${escH(a.agentName)}: mention it in another agent to share this chat">@${escH(a.agentName)}</button>` : '')
       // Context left before auto-compact, always (it used to hide below half used and read as gone); click puts /compact in the box.
-      + (s.ctxTok ?`<button type="button" class="chip ctx${pct > 80 ? ' hot' : ''}" data-insert="/compact" title="${pct}% of the context used. Click for /compact"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="${r}"/><circle class="v" cx="9" cy="9" r="${r}" stroke-dasharray="${((100 - pct) / 100 * c).toFixed(1)} ${c.toFixed(1)}"/></svg>${100 - pct}% left</button>` : '')
+      + (s.ctxTok ?`<button type="button" class="chip ctx${pct > 80 ? ' hot' : ''}" data-insert="/compact" title="${pct}% of the context used. Click for /compact"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="${r}"/><circle class="v" cx="9" cy="9" r="${r}" stroke-dasharray="${((100 - pct) / 100 * c).toFixed(1)} ${c.toFixed(1)}"/></svg><span class="l">${100 - pct}% left</span></button>` : '')
+      // The Claude login it runs on (index.html agentLogin), and where an idle restart will move it; click: Run as.
+      + (lg && lg.cur ? `<button type="button" class="chip acct${lg.next ? ' moving' : ''}" data-act="account" aria-haspopup="menu" aria-label="Claude account ${escH(lg.cur)}" title="${escH(lg.cur)}${lg.next ? ` → ${escH(lg.next)} when idle` : ''}">${acctAv(lg.cur)}</button>` : '')
       + (model ? `<button type="button" class="chip model" data-act="model" aria-haspopup="menu" title="${escH(s.model)}">${escH(model)}${s.effort ? ` <em>${escH(s.effort)}</em>` : ''}</button>` : '')
       + `<button type="button" class="chip icon" data-act="view-menu" aria-haspopup="menu" title="Text size and shortcuts">${ICON.more}</button>`;
   }
@@ -1378,7 +1431,9 @@
     // Until the transcript writes its own interrupt note for this turn, the chat shows one.
     const noted = evs && (() => { for (let k = evs.length - 1; k >= 0; k--) { if (evs[k].type === 'interrupt') return true; if (evs[k].type === 'prompt') return false; } return false; })();
     const stopNote = a._stopAt && now - a._stopAt < 8000 && evs && !noted && !(a._reverted && now - a._reverted < 8000) && (stopped || st === 'waiting') ? '<div class="msg note">⎿ Interrupted</div>' : '';
-    const tail = (evs ? stopNote + pendingHtml(id, evs, busy) + liveHtml(a, st, evs, doneBy, now) + btwHtml(id) + (busy || st === 'question' || st === 'permission' || (pending.get(id) || []).length ? '' : qrHtml(id, evs)) : ''); // queued text waits above the spinner or an open question, as in the CLI
+    // No suggestion under a card waiting on you (one read off the screen, too): its click would type into that dialog.
+    const live = evs ? liveHtml(a, st, evs, doneBy, now) : '';
+    const tail = (evs ? stopNote + pendingHtml(id, evs, busy) + live + btwHtml(id) + (busy || st === 'question' || st === 'permission' || /class="card (perm|ask)/.test(live) || (pending.get(id) || []).length ? '' : qrHtml(id, evs)) : ''); // queued text waits above the spinner or an open question, as in the CLI
     // The CLI's last turn line ends "· 1 shell still running" while background work outlives the turn.
     if (list && !busy && (dockCount.shells || dockCount.agents || dockCount.monitors)) {
       const k = list.length - 1, { agents: na, shells: ns, monitors: nm } = dockCount;
@@ -1718,7 +1773,8 @@
     if (bt && selectedId != null) { keys(['']); bt.closest('.card')?.classList.add('leaving'); setTimeout(rerender, 300); return; }
     const k = e.target.closest('[data-keys]'); // permission card: the same keys the terminal menu takes
     // Only while it still waits: a second click, or a card answered in the terminal, never types into a live prompt.
-    if (k && selectedId != null) { if (stillWaiting(selectedId) && menuUp(selectedId)) { keys([k.dataset.keys === 'esc' ? '\x1b' : k.dataset.keys]); answered(k); } return; }
+    // The card can come from the screen alone (a sub-agent's dialog main didn't flag), so the menu live on screen counts too.
+    if (k && selectedId != null) { if ((stillWaiting(selectedId) || screenAsk(selectedId).dialog) && !k.closest('.picked-card') && menuUp(selectedId)) { keys([k.dataset.keys === 'esc' ? '\x1b' : k.dataset.keys]); answered(k); } return; }
     const rw = e.target.closest('[data-rw], [data-rwx]'); // rewind card: a point, or Cancel (Esc, as in the CLI)
     if (rw && selectedId != null) { if (rw.dataset.rwx) { keys(['\x1b']); setTimeout(rerender, 300); } else rewindPick(+rw.dataset.rw); return; }
     const tab = e.target.closest('.ask-tabs [data-tab]'); // another of its questions
@@ -1743,7 +1799,7 @@
     const tag = e.target.closest('.imgtag[data-src]'); // an [Image #N] chip opens the image it names
     if (tag) { lightbox(tag.dataset.src); return; }
     const img = e.target.closest('.imgs img'); // a thumbnail opens full size
-    if (img) { lightbox(img.src); return; }
+    if (img) { if (img.closest('summary')) e.preventDefault(); lightbox(img.src); return; } // on a row's line: opens it, doesn't fold the row
     const ar = e.target.closest('button[data-autoretry]'); // "Retry at 3:00 PM": arm it; again: undo
     if (ar) { const key = selectedId + ':' + ar.dataset.autoretry; autoRetry.has(key) ? autoRetry.delete(key) : autoRetry.add(key); rerender(); return; }
     if (e.target.closest('[data-qnow]')) { api.send({ type: 'termInput', id: selectedId, data: '' }); return; } // Send now: the CLI's Ctrl+X Ctrl+S, it interrupts and sends everything queued
@@ -1796,7 +1852,7 @@
       else if (act.dataset.act === 'turn-edits-inline') showEditsInline(evs || [], +act.dataset.from, +act.dataset.to);
       else if (act.dataset.act === 'mode') openModeMenu(act, act.dataset.modeCur);
       else if (act.dataset.act === 'model') openModelMenu(act);
-      else if (act.dataset.act === 'session-changes') openSessionChanges();
+      else if (act.dataset.act === 'account') openAccountMenu(act);
       else if (act.dataset.act === 'view-menu') openViewMenu(act);
       else if (act.dataset.act === 'expand-earlier') { expanded.add(selectedId); rerender(); }
       else if (act.dataset.act === 'mark') toggleMark(act.dataset.ts);
@@ -1822,14 +1878,34 @@
     else if (c.kind === 'file') api.send({ type: 'docOpenWith', path: c.path });
   }
 
-  // An image full size over the app; a click or Esc closes it.
-  function lightbox(src) {
-    const d = document.createElement('div'); d.className = 'chat-lightbox'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-label', 'Image'); d.innerHTML = `<img src="${escH(src)}" alt="">`;
+  // An image full size over the app; a click beside it or Esc closes it. Zoom and pan: image-zoom.js.
+  // Full size; ← / → (and ↑ / ↓) go to the chat's previous / next picture. A picture the gallery doesn't hold (one named
+  // in a reply's text, a box attachment) steps through the ones on screen.
+  function lightbox(src, scope) {
+    const norm = (s) => { try { return decodeURI(s); } catch { return s; } };
+    let list = gallery, k = list.findIndex(s => s === src || norm(s) === norm(src));
+    if (k < 0) { list = [...new Set([...(scope || document).querySelectorAll(scope ? 'img' : IMG_SEL)].map(imgSrc))]; k = Math.max(0, list.indexOf(src)); if (!list.length) list = [src]; }
+    const d = document.createElement('div'); d.className = 'chat-lightbox'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-label', 'Image');
+    d.innerHTML = `<img alt="">${list.length > 1 ? `<button type="button" class="lb-nav lb-prev" aria-label="Previous image" title="Previous (←)">‹</button><button type="button" class="lb-nav lb-next" aria-label="Next image" title="Next (→)">›</button><span class="lb-n"></span>` : ''}`;
+    const img = d.querySelector('img'), n = d.querySelector('.lb-n');
+    const show = (j) => {
+      k = Math.max(0, Math.min(list.length - 1, j)); img.src = list[k];
+      if (n) { n.textContent = `${k + 1} / ${list.length}`; d.querySelector('.lb-prev').disabled = k === 0; d.querySelector('.lb-next').disabled = k === list.length - 1; }
+      for (const x of [list[k - 1], list[k + 1]]) if (x) new Image().src = x; // the next step is already loaded
+    };
     const close = () => { d.remove(); document.removeEventListener('keydown', key, true); };
-    const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } };
-    d.onclick = close; document.addEventListener('keydown', key, true); document.body.appendChild(d);
+    const zoom = imageZoom(d);
+    const key = (e) => {
+      if (zoom.key(e)) return;
+      if(e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
+      else if (/^Arrow(Left|Up)$/.test(e.key)) { e.stopPropagation(); e.preventDefault(); show(k - 1); }
+      else if (/^Arrow(Right|Down)$/.test(e.key)) { e.stopPropagation(); e.preventDefault(); show(k + 1); }
+      else if (e.key === 'Home' || e.key === 'End') { e.stopPropagation(); e.preventDefault(); show(e.key === 'Home' ? 0 : list.length - 1); }
+    };
+    d.onclick = (e) => { const b = e.target.closest('.lb-nav'); if (b) { if (!b.disabled) show(k + (b.classList.contains('lb-next') ? 1 : -1)); return; } close(); };
+    show(k); document.addEventListener('keydown', key, true); document.body.appendChild(d);
   }
-  document.getElementById('chat-att').addEventListener('click', (e) => { const i = e.target.closest('img'); if (i) lightbox(i.src); });
+  document.getElementById('chat-att').addEventListener('click', (e) => { const i = e.target.closest('img'); if (i) lightbox(i.src, document.getElementById('chat-att')); });
 
   // Resting on an image (thumbnail, [Image #N] chip, image path chip, a box attachment) shows it big above it, like
   // the terminal's image tags; a click still opens it full size.
@@ -1875,17 +1951,6 @@
     }
     for (const f of files.values()) if (f.sections.length > 1) f.sections.forEach((x, j) => { x.label = `Edit ${j + 1} of ${f.sections.length}`; });
     showChanges('This turn', [...files.values()], a, `<button type="button" class="cc-inline" data-inline="1">Show in chat</button>`, () => showEditsInline(evs, from, to));
-  }
-  // Everything uncommitted in the agent's folder (git diff HEAD + new files), in the same panel.
-  function openSessionChanges() {
-    const a = agents.get(selectedId); if (!a) return;
-    showChanges('Uncommitted', null, a); api.send({ type: 'gitDiff', id: selectedId, cwd: a.cwd });
-  }
-  function onGitDiff(msg) {
-    const p = document.getElementById('chat-changes'); if (!p || p.dataset.kind !== 'Uncommitted' || msg.id !== selectedId) return;
-    const files = parseUnified(msg.diff).map(f => ({ path: (msg.cwd || '').replace(/\\/g, '/') + '/' + f.file, rel: f.file, tracked: !f.created, add: f.add, del: f.del, created: f.created, deleted: f.deleted, sections: [{ rows: f.rows }] }));
-    for (const u of msg.untracked || []) { const rows = u.text.split('\n').map(s => ({ t: '+', s })); files.push({ path: (msg.cwd || '').replace(/\\/g, '/') + '/' + u.file, rel: u.file, tracked: false, add: rows.length, del: 0, created: true, sections: [{ rows }] }); }
-    showChanges('Uncommitted', files, agents.get(selectedId), '', null, msg.error && !files.length ? `git: ${msg.error}` : 'Nothing uncommitted');
   }
   // The panel: files on the left (+/−), the picked file's diff on the right. ↑/↓ or j/k move, Esc closes. Per file:
   // Open (at its first change), Copy diff, Whole file (the file as it is now, changed lines marked).
@@ -2173,7 +2238,6 @@
   let undoRevert = null; // the latest Revert's undo, for Ctrl+Z while its toast shows
   document.addEventListener('keydown', (e) => { if (undoRevert && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !/^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) { e.preventDefault(); undoRevert(); } }, true);
   function onMsg(msg) {
-    if (msg.type === 'gitDiff') return onGitDiff(msg);
     // Main handed a message to the CLI (Enter written): from now its bubble can expire. Before, it's still on its way.
     if (msg.type === 'cliSent') { const p = (pending.get(msg.id) || []).filter(x => !x.held && !x.sentAt).sort((x, y) => x.at - y.at)[0]; if (p) p.sentAt = Date.now(); return; }
     // No CLI took it (gone 10 minutes, or the agent was closed): the bubble goes, its text comes back to the box.
@@ -2296,11 +2360,10 @@
     if (target) { align(3); target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash'); }
   }
 
-  // Another agent selected: what showed the old one's work follows the new one (Uncommitted changes reload for its
-  // folder) or closes (a turn's changes, a shell's output, find, the chip menus).
+  // Another agent selected: what showed the old one's work closes (a turn's changes, a shell's output, find, the chip menus).
   function onAgentSwitch() {
     const p = document.getElementById('chat-changes');
-    if (p && p.dataset.kind === 'Uncommitted') openSessionChanges(); else if (p) closeChanges(true);
+    if (p) closeChanges(true);
     closeShell(); closeModeMenu(); closeViewMenu(); document.getElementById('model-ctx-menu')?.remove();
     if (document.getElementById('chat-find') && !document.getElementById('chat-find').hidden) closeFind();
     peekEl.hidden = true;
@@ -2366,5 +2429,5 @@
   let askTick = 0;
   const onTerm = (id) => { if (id === selectedId && !askTick && document.querySelector('#conversation .card.ask')) askTick = requestAnimationFrame(() => { askTick = 0; rerender(); }); };
   window.chatUi = { mentionChips, onTerm, onAskInput, sending: (id) => (pending.get(id) || []).some(p => !p.held), onEscSent, dropPending: (id) => { const l = pending.get(id); if (l) l.pop(); }, doneToast, maybeDone, rewindStep, rewindPick: (k) => rewindPick(k), stop, askStep, askTab, askTo: (k) => askMove(k), askState: () => screenAsk(selectedId), linkLabel, onTask, onLinkTitle, onNextSuggest, linkWaiters, permToast, dropToast, syncInbox, toggleSplit, openFind, closeFind, jumpPrompt, onMsg, paint, onClick, syncJump, SPARK, keys, addPending: (id, text, imgs = [], held = false, match = '', pastes = [], restore = null) => { if (/^\/btw\s/.test(text || '') && !held) { btwAsk.set(id, { q: text.replace(/^\/btw\s+/, '').trim(), at: Date.now() }); return rerender(); } // its card, not a queued message (the agent isn't working on it)
-      if (!pending.has(id)) pending.set(id, []); pending.get(id).push({ text, imgs, held, match, pastes, restore, at: Date.now() }); const cv = document.getElementById('conversation'); if (cv && cv.dataset.for === String(id)) cv._sent = true; /* to the top of the view once it shows there */ const ag = agents.get(id); if (ag) { ag._stopAt = 0; ag._reverted = 0; ag._sendAt = Date.now(); } }, releasePending: (id) => { const p = (pending.get(id) || []).find(x => x.held); if (p) { p.held = false; p.at = Date.now(); } }, onMdReady: (fn) => { rerender = fn; } };
+      if (!pending.has(id)) pending.set(id, []); pending.get(id).push({ text, imgs, held, match, pastes, restore, at: Date.now() }); const cv = document.getElementById('conversation'); if (cv && cv.dataset.for === String(id)) cv._sent = true; /* to the top of the view once it shows there */ const ag = agents.get(id); if (ag) { ag._stopAt = 0; ag._reverted = 0; ag._sendAt = Date.now(); } }, releasePending: (id) => { const p = (pending.get(id) || []).find(x => x.held); if (p) { p.held = false; p.at = Date.now(); } }, onMdReady: (fn) => { rerender = fn; }, rerender: () => rerender() };
 })();

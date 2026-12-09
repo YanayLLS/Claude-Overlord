@@ -61,11 +61,12 @@ Over MCP, a failed call returns `isError: true` with the message as its text.
 | Lifecycle | `agent_archive`, `agent_unarchive`, `agent_close`, `agent_wake` (resume a sleeping agent), `agent_focus` (show it to the user in the Overlord window) |
 | Peer chat (people and their Overlords on the LAN) | `chat_list`, `chat_read` (`peer` or `group`, `limit?`), `chat_send` (`peer` or `group`, `text`) |
 | Features | `agent_to_feature` (`agentId`, `name`, `dryRun?`): an idle agent becomes a feature, its uncommitted work and conversation moved into new worktrees; `dryRun` lists what would move |
-| Features | `feature_from_worktree` (`path`, `name`): an existing worktree becomes a feature as-is, with its own port and dev server |
+| Features | `feature_from_worktree` (`path`, `name`): an existing worktree becomes a feature as-is, with its own port and dev server; `feature_remove` (`path`) removes one as its Remove button does |
+| Worktrees | `worktree_status` (`feature`?): `level` `merged` = safe to delete; `dirty` / `unpushed` lose work; `open` waits on a PR. Event `worktree.status` on every check. `worktree_ship` (`paths` or `feature`) has an agent commit, push and open the PRs |
 | Repos | `repo_check` (`repo`): `node.ok` false means a worktree install there will likely fail; `need`, `have`, `source` say why |
 | PR watchlist | `pr_repos_list`, `pr_repos_add` / `pr_repos_remove` (`repos`: `owner/name` each); release repos are `locked` |
 | Auto-merge PRs | `pr_auto_merge` (`urls?`, `on?`, `always?`): no `urls` arms all of your open PRs; `always: true` keeps arming new ones; `merge: false` keeps them green without merging |
-| Claude login | `account_list`, `account_switch` (`label`): switch the main login; agents on it move over when idle. `agent_account` (`agentId`, `label`): move one agent only |
+| Claude login | `account_list`, `account_switch` (`label`): switch the main login; agents on it move over when idle. `agent_account` (`agentId`, `label`): move one agent only. `account_token` (`label`): a fresh token of a saved login, to run `claude` as it |
 | PR actions | `pr_list` (`mine?`), `pr_merge` / `pr_approve` / `pr_fix` (`pr`: url or `owner/repo#N`), `pr_hide` (`pr`, `how`: archive / mute / snooze, `undo?`, `hours?`); a refusal is 409 with the reason |
 | Releases | `release_pause` (`on`, `until?`, `note?`): pause prod releases for the team (approvers only); `release.paused` fires when a pause starts or ends |
 | Events | `events_poll` (`since?`, `types?`, `timeoutSec?` max 60), `webhook_add` / `webhook_list` / `webhook_remove` |
@@ -117,6 +118,7 @@ Every event has `type`, `seq`, `at` (ISO time) and, for agent events, `agentId`.
 | `agent.title` | `title` |
 | `agent.tool_start`, `agent.tool_done` | `toolId`, `tool`, `status` |
 | `agent.send_failed` | `text` |
+| `agent.account` | `agentId`, `running`, `account` (saved login label the CLI runs on) |
 | `agent.moved` | `agentId`, `cwd`, `feature` |
 | `feature.repo_added` | `agentId`, `feature`, `repo`, `path`, `branch` |
 | `chat.message` | `conversation` (`{type: 'peer' or 'group', id}`), `group`, `message` |

@@ -250,6 +250,19 @@ test('screenPermRows: a sub-agent\'s permission dialog with a long command keeps
   assert.strictEqual(screenPermRows(['just a reply']), null);
 });
 
+test('screenPermRows: a quoted block the CLI wrapped at its width is one line again; its dotted dividers stay a break', () => {
+  const { screenPermRows } = require('./chat-core');
+  const rows = ['─'.repeat(109), ' Bash command · from the general-purpose agent', ' Run shell command', '╌'.repeat(109),
+    ' │ cd /c/Users/mrnad/AppData/Local/Temp/claude/53e5381cff8baef7/289edc6b-986c-4101-ace4-06cdc3d03caf/scratch',
+    ' │ pad/perf; rm -f cmp/*; timeout 900 node compare.js prof_base.html A 2>&1 | grep ERR; timeout 900 node',
+    ' │ compare.js prof_opt.html B 2>&1 | grep ERR; ../venv/Scripts/python.exe -I cmp.py A B | grep -v " 0 (0"', '╌'.repeat(109),
+    " │ Dangerous rm operation on 'cmp/*': Claude Code can't follow the directory changes in this command, so it",
+    " │ can't tell what that would remove", '', ' Do you want to proceed?', ' > 1. Yes', '   2. No', '', ' Esc to cancel · Tab to amend'];
+  assert.deepStrictEqual(screenPermRows(rows).body, ['Bash command · from the general-purpose agent', 'Run shell command', '',
+    '│ cd /c/Users/mrnad/AppData/Local/Temp/claude/53e5381cff8baef7/289edc6b-986c-4101-ace4-06cdc3d03caf/scratchpad/perf; rm -f cmp/*; timeout 900 node compare.js prof_base.html A 2>&1 | grep ERR; timeout 900 node compare.js prof_opt.html B 2>&1 | grep ERR; ../venv/Scripts/python.exe -I cmp.py A B | grep -v " 0 (0"',
+    '', "│ Dangerous rm operation on 'cmp/*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove"]);
+});
+
 test('screenPermRows: the dialog rule wrapped onto the question row is not part of the question', () => {
   const { screenPermRows } = require('./chat-core');
   assert.strictEqual(screenPermRows(['x', '─'.repeat(40) + 'Do you want to create hello.txt?', ' ❯ 1. Yes', '   2. No']).question, 'Do you want to create hello.txt?');
@@ -390,6 +403,9 @@ test('the working line counts tokens written this turn off the transcript, each 
   ];
   assert.strictEqual(turnOutTokens(evs), 3800);
   assert.strictEqual(turnOutTokens([...evs, { type: 'bgdone', taskId: 'x' }, { type: 'text', u: { id: 'm3', o: 50 } }]), 50); // a wake-up starts a turn
+  assert.strictEqual(turnOutTokens([...evs, { type: 'prompt', text: 'also', mid: true }, { type: 'text', u: { id: 'm3', o: 50 } }]), 3850); // delivered while it worked: same turn
+  const q = require('./timeline-core').parseLineForTimeline(JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'also', origin: { kind: 'human' } } }), () => '', () => false);
+  assert.strictEqual(q[0].mid, true);
   assert.strictEqual(turnOutTokens([]), 0);
 });
 
@@ -410,8 +426,54 @@ test('a menu option wrapped beside a preview keeps its whole label', () => {
   assert.deepStrictEqual(optLine({ label: 'A. Fast', desc: '' }, 'Ships today', false), { label: 'A. Fast', desc: 'Ships today' });
 });
 
+test('a pick-several question: its "Type something" row is a typing row, and "Next" under it is no description', () => {
+  const { multiFreeRow } = require('./chat-core');
+  // 2026-12-06: "5. [√] Type something" / "Next" drew as a ticked box described "Next", with nowhere to type.
+  const opts = () => [{ label: '[√] Tasks', desc: 'Their tasks.' }, { label: '[√] Type something', desc: 'Next' }, { label: 'Chat about this', desc: '', sep: true }];
+  assert.deepStrictEqual(multiFreeRow(opts())[1], { label: 'Type something', desc: '' });
+  const typed = opts(); typed[1].label = '[√] only the pilot org';
+  assert.deepStrictEqual(multiFreeRow(typed)[1], { label: 'Type something.', desc: '', typed: 'only the pilot org' });
+  assert.strictEqual(multiFreeRow(opts())[0].label, '[√] Tasks'); // the answers keep their boxes
+  const single = [{ label: 'Yes', desc: 'Next' }, { label: 'Type something.', desc: '' }, { label: 'Chat about this', desc: '', sep: true }];
+  assert.strictEqual(multiFreeRow(single)[0].desc, 'Next'); // not pick-several: untouched
+});
+
+test("Claude's input box is recognized by its mode line alone (narrow terminal, resumed session: no hint, no Try)", () => {
+  const { INPUT_BOX_RE, crashLine } = require('./chat-core');
+  // 2026-12-01: the resumed CLI at 48 columns drew only this footer; nothing matched, its messages sat at "Sending…".
+  assert.ok(INPUT_BOX_RE.test('  [CAVEMAN]    ⏵⏵ bypass permissions on'));
+  assert.ok(INPUT_BOX_RE.test('⏵⏵bypasspermissionson')); // spaces arrive as cursor moves, stripped
+  assert.ok(INPUT_BOX_RE.test('  ⏸ plan mode on'));
+  assert.ok(INPUT_BOX_RE.test('  ⏵⏵ accept edits on'));
+  assert.ok(INPUT_BOX_RE.test('  ⏵⏵ auto mode on'));
+  assert.ok(INPUT_BOX_RE.test('  ? for shortcuts') && INPUT_BOX_RE.test('(shift+tab to cycle)'));
+  // Prose about the modes, a cmd.exe prompt: not Claude's input box.
+  assert.ok(!INPUT_BOX_RE.test('turn bypass permissions on in settings'));
+  assert.ok(!INPUT_BOX_RE.test('Microsoft Windows [Version 10.0.26200] D:/Work/Overlord>'));
+  const a = { crashed: 'resuming', crashCount: 1, crashMax: 3 };
+  assert.strictEqual(crashLine(a, ['[Crashed — auto-resuming 1/3...]', ' ▐▛███▛█   Claude Code', '> ', '  [CAVEMAN] ⏵⏵ bypass permissions on']), '');
+});
 test('a Monitor event (no <status>) does not end the watch; its final notice does', () => {
   const { bgEnded } = require('./chat-core');
   assert.strictEqual(bgEnded([{ type: 'bgdone', taskId: 'm1', status: '', text: 'Monitor event: "x"' }], new Map()).size, 0);
   assert.deepStrictEqual([...bgEnded([{ type: 'bgdone', taskId: 'm1', status: 'completed' }], new Map())], ['m1']);
+});
+
+test('a headless claude -p transcript is never taken for an agent\'s new chat', () => {
+  const { transcriptKind } = require('./chat-core');
+  assert.strictEqual(transcriptKind('{"type":"queue-operation"}\n{"type":"attachment"}'), 'none');
+  assert.strictEqual(transcriptKind('{"type":"user","entrypoint":"cli","message":{}}'), 'chat');
+  assert.strictEqual(transcriptKind('{"type":"attachment","entrypoint":"sdk-cli"}\n{"type":"user","entrypoint":"sdk-cli","message":{}}'), 'headless');
+});
+
+test('ownShellAgents: an agent whose last notice says it waits on its own shells counts as a shell', () => {
+  const { ownShellAgents } = require('./chat-core');
+  const evs = [
+    { type: 'bgdone', taskId: 'a1', status: 'completed', own: true },
+    { type: 'bgdone', taskId: 'a2', status: 'completed', own: true },
+    { type: 'bgdone', taskId: 'a2', status: 'completed' }, // a2 finished for good later
+    { type: 'bgdone', taskId: 'b1', status: 'completed' },
+  ];
+  assert.strictEqual(ownShellAgents(evs), 1);
+  assert.strictEqual(ownShellAgents(evs, 0), 0); // before the cut (Claude's process restarted): gone
 });

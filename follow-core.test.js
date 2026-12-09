@@ -30,3 +30,19 @@ test('linesHavePrompt scans a JSONL tail', () => {
   assert.ok(linesHavePrompt(lines, key, T0));
   assert.ok(!linesHavePrompt(lines.slice(0, 2), key, T0));
 });
+
+test('findSessionFile: a session the CLI moved to a worktree is found by its name, the known place wins', () => {
+  const fs = require('fs'), path = require('path');
+  const { findSessionFile } = require('./follow-core');
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-follow-'));
+  try {
+    for (const d of ['main', 'main--claude-worktrees-x', 'old']) fs.mkdirSync(path.join(root, d));
+    const at = (d) => path.join(root, d, 's1.jsonl');
+    assert.strictEqual(findSessionFile(root, at('main')), null); // not written yet
+    fs.writeFileSync(at('old'), '{}'); fs.utimesSync(at('old'), 1, 1);
+    fs.writeFileSync(at('main--claude-worktrees-x'), '{}');
+    assert.strictEqual(findSessionFile(root, at('main')), at('main--claude-worktrees-x')); // newest copy
+    fs.writeFileSync(at('main'), '{}');
+    assert.strictEqual(findSessionFile(root, at('main')), at('main'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

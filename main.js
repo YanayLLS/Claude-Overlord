@@ -10,6 +10,7 @@ const net = require('net');
 let autoUpdater = null; // electron-updater: packaged builds only, loaded on app ready (setupAutoUpdater)
 const pty = require('node-pty');
 const wt = require('./worktree');
+const wtPorts = require('./worktree-ports');
 const holders = require('./worktree-holders');
 const { planRedirect, planShellRedirect } = require('./feature-redirect');
 const nodeReq = require('./node-req');
@@ -39,6 +40,8 @@ let localApi = null, localApiServer = null; // the local API (Settings → Local
 const { writeAgentConfig, settingsFlags, removeAgentConfig, askFile } = require('./mcp/agent-config');
 const { spareFits } = require('./spare-core');
 const { createPreviewController } = require('./preview-pane');
+const { sessionUrlFor, createClaudeChat, partitionFor: claudeWebPartition, isAuthUrl, signInWithChromeJs, EXT_ORIGIN, LOGIN_PORT, jarsForOrgs, webCookies } = require('./claude-chat');
+let claudeChat = null;
 const { createPtyClient, pipePathFor, hostLauncher } = require('./pty-client');
 const { createTermPane, termPaneKeys } = require('./term-pane');
 const { startKillGuard } = require('./kill-guard');
@@ -156,13 +159,13 @@ async function releaseChanges(from, to) {
 // ── Git self-update (source checkouts) ────────────────
 // Packaged builds update through electron-updater above. People who run the
 // repo directly via start.bat get nothing from that, so offer them a pull.
-const { pullBlocker, needsInstall, npmRewriteOnly } = require('./update-core');
+const { needsInstall, npmRewriteOnly, resolveVersionConflicts } = require('./update-core');
 const { buildBehindQuery, parseBehind } = require('./pr-behind');
 const { durationStats, runningWorkflows, checksEta, checkSummary } = require('./pr-eta');
 const prGate = require('./pr-gate');
 const { sessionSwitchKind } = require('./resume-core');
 const { interruptedBy } = require('./interrupt-core');
-const { promptKey, recordHasPrompt, linesHavePrompt } = require('./follow-core');
+const { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile } = require('./follow-core');
 const { applyBgRecord, busyBgCount } = require('./bg-core');
 const { unsettledJobFor } = require('./daemon-jobs');
 const { applyAskRecord, liveTurnIn, dialogAtEnd } = require('./ask-core');
@@ -211,6 +214,71 @@ async function checkGitUpdate() {
   });
 }
 
+// What this checkout has to push (uncommitted files, commits not on origin/master), for the top bar's push button.
+// Local refs only (checkGitUpdate does the fetch), so it's cheap enough to run every 20 s.
+const pushCore = require('./push-core');
+async function gitLocalState() {
+  const [st, ahead, behind, head, origin] = await Promise.all([
+    gitCmd(['status', '--porcelain']), gitCmd(['rev-list', '--count', 'origin/master..HEAD']), gitCmd(['rev-list', '--count', 'HEAD..origin/master']),
+    gitCmd(['show', 'HEAD:package.json']), gitCmd(['show', 'origin/master:package.json'])]);
+  if (!st.ok || !ahead.ok) return null;
+  const ver = (r) => { try { return JSON.parse(r.out).version; } catch { return ''; } };
+  return { dirty: st.out ? st.out.split('\n').length : 0, ahead: Number(ahead.out) || 0, behind: Number(behind.out) || 0, headVer: ver(head), originVer: ver(origin),
+    log: (await gitCmd(['log', '--format=%s', '-n', '20', 'origin/master..HEAD'])).out.split('\n').filter(Boolean) };
+}
+let gitPushBusy = false;
+async function checkGitLocal() {
+  if (!isGitCheckout() || gitPushBusy) return;
+  const s = await gitLocalState(); if (!s) return;
+  send({ type: 'gitLocal', ...s, summary: pushCore.pushSummary(s), plan: pushCore.pushPlan(s) });
+}
+// Only commits: merge origin/master if it moved on (a version-only clash resolves itself, anything else aborts), bump the
+// patch version if no commit did, push. Uncommitted files go to headless Claude (claude -p, low priority) in this folder.
+// The button stays busy until done; a toast says what happened.
+async function doGitPush() {
+  if (!isGitCheckout() || gitPushBusy) return;
+  gitPushBusy = true;
+  try {
+    await gitCmd(['fetch', 'origin', 'master', '--quiet']);
+    const s = await gitLocalState(); if (!s) return;
+    const plan = pushCore.pushPlan(s);
+    if (plan === 'push') {
+      const fail = (m) => send({ type: 'toast', text: 'Push failed: ' + String(m).split('\n')[0].slice(0, 160) });
+      if (s.behind) {
+        const m = await gitCmd(['merge', '--no-edit', 'origin/master']);
+        if (!m.ok) {
+          const u = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+          const pj = path.join(APP_DIR, 'package.json');
+          const fixed = u.out === 'package.json' && resolveVersionConflicts(fs.readFileSync(pj, 'utf8'));
+          if (fixed) { fs.writeFileSync(pj, fixed); await gitCmd(['add', 'package.json']); }
+          if (!fixed || !(await gitCmd(['commit', '--no-edit'])).ok) { await gitCmd(['merge', '--abort']); return fail('your commits conflict with master in ' + (u.out || 'some files').split('\n').join(', ')); }
+        }
+      }
+      const head = await gitCmd(['show', 'HEAD:package.json']); let headVer = ''; try { headVer = JSON.parse(head.out).version; } catch {}
+      const to = pushCore.bumpTo(headVer, s.originVer);
+      if (to) {
+        const pj = path.join(APP_DIR, 'package.json');
+        fs.writeFileSync(pj, fs.readFileSync(pj, 'utf8').replace(/("version":\s*")[^"]+"/, `$1${to}"`));
+        const c = await gitCmd(['commit', '-m', `chore: bump version to ${to}`, '--', 'package.json']);
+        if (!c.ok) return fail(c.err);
+      }
+      const r = await gitCmd(['push', 'origin', 'HEAD:master'], 60000);
+      if (!r.ok) return fail(r.err);
+      send({ type: 'toast', text: `Pushed ${pushCore.pushSummary(s)} as v${to || headVer}` });
+    } else if (plan === 'agent') {
+      const busy = [...agents.values()].filter(a => !a.archived && !a.sleeping && holders.insideDir(a.cwd, APP_DIR) && shownStatus(a) === 'active').map(a => a.agentName);
+      const exe = claudeBinary(); if (!exe) { send({ type: 'toast', text: 'Push needs Claude Code installed' }); return; }
+      const r = await new Promise((resolve) => {
+        const c = execFile(exe, ['-p', pushCore.agentPrompt({ ...s, busy }), '--permission-mode', 'bypassPermissions', '--model', 'sonnet'],
+          { cwd: APP_DIR, timeout: 15 * 60e3, windowsHide: true, maxBuffer: 8 << 20 }, (err, out, se) => resolve({ ok: !err, out: String(out || '').trim(), err: String(se || (err && err.message) || '').trim() }));
+        try { c.stdin.end(); os.setPriority(c.pid, os.constants.priority.PRIORITY_LOW); } catch {} // an open stdin stalls claude -p
+      });
+      const last = (r.ok ? r.out : r.err).split('\n').filter(l => l.trim() && !/^I (AM|NEED)\b/.test(l.trim())).pop() || ''; // a CLAUDE.md done marker isn't news
+      send({ type: 'toast', text: (r.ok ? '' : 'Push failed: ') + last.slice(0, 200) });
+    }
+  } finally { gitPushBusy = false; checkGitLocal(); }
+}
+
 // Fast-forward only: it either applies cleanly or refuses, and can never leave
 // a half-merged tree with conflict markers for the user to discover later.
 async function doGitPull() {
@@ -227,17 +295,38 @@ async function doGitPull() {
       let work = ''; try { work = fs.readFileSync(path.join(APP_DIR, f), 'utf8'); } catch {}
       if (head.ok && npmRewriteOnly(f, head.out, work)) await gitCmd(['checkout', 'HEAD', '--', f]);
     }
-    const status = await gitCmd(['status', '--porcelain']);
-    if (!status.ok) return fail('Could not read git status: ' + status.err);
-    const ahead = await gitCmd(['rev-list', '--count', 'origin/master..HEAD']);
-    const blocked = pullBlocker({ porcelain: status.out, ahead: Number(ahead.out) || 0 });
-    if (blocked) return fail(blocked);
-
+    // Uncommitted edits and unpushed commits don't block. git merge keeps local
+    // edits and refuses up front (touching nothing) when an incoming commit
+    // changes an edited file. Unpushed commits get a merge commit; a conflict
+    // is aborted, so the tree is never left with conflict markers.
     const before = await gitCmd(['rev-parse', 'HEAD']);
     send({ type: 'gitUpdateProgress', text: 'Pulling…' });
-    const merge = await gitCmd(['merge', '--ff-only', 'origin/master']);
-    if (!merge.ok) {
-      return fail('Pull failed (not a fast-forward). Resolve it manually:\n' + (merge.err || merge.out).slice(0, 300));
+    // --autostash carries uncommitted edits (agents' work in progress) across.
+    const merge = await gitCmd(['merge', '--no-edit', '--autostash', 'origin/master']);
+    let mergeOk = merge.ok;
+    if (!mergeOk) { // a version-bump-only clash in package.json resolves itself
+      const u = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+      if (u.ok && u.out === 'package.json') {
+        const pj = path.join(APP_DIR, 'package.json');
+        const fixed = resolveVersionConflicts(fs.readFileSync(pj, 'utf8'));
+        if (fixed) {
+          fs.writeFileSync(pj, fixed);
+          mergeOk = (await gitCmd(['add', 'package.json'])).ok && (await gitCmd(['commit', '--no-edit'])).ok;
+        }
+      }
+    }
+    if (!mergeOk) {
+      const conflicted = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+      await gitCmd(['merge', '--abort']); // also puts the autostash back
+      return fail('Your unpushed commits conflict with this update' + (conflicted.out ? ' in ' + conflicted.out.split('\n').join(', ') : '') + '. Nothing changed.');
+    }
+    // The edits touched the same lines as the update: git left conflict markers
+    // and kept the edits in the stash. Go back to where we were, edits intact.
+    const marked = await gitCmd(['diff', '--name-only', '--diff-filter=U']);
+    if (marked.ok && marked.out) {
+      await gitCmd(['reset', '--hard', before.out]);
+      await gitCmd(['stash', 'pop']);
+      return fail('Uncommitted edits to ' + marked.out.split('\n').join(', ') + ' clash with this update. Nothing changed.');
     }
     const after = await gitCmd(['rev-parse', 'HEAD']);
     if (before.out === after.out) return fail('Already up to date.');
@@ -562,6 +651,17 @@ const externalServers = new Map(); // worktree path -> { port, url }: something 
 function portListening(port) { return new Promise(res => { let done = false; const fin = v => { if (done) return; done = true; try { sock.destroy(); } catch {} res(v); }; const sock = net.connect({ port, host: '127.0.0.1' }); sock.setTimeout(800); sock.once('connect', () => fin(true)); sock.once('error', () => fin(false)); sock.once('timeout', () => fin(false)); }); }
 // The truth check, every 20 s: a worktree port that answers shows as running, one that goes quiet shows as not running;
 // an agent's remembered port that no longer answers is dropped from the roster and the island.
+// The listening process's command line, to tell whose server holds a worktree's port (Windows; elsewhere: unknown).
+function portOwnerCmd(port) {
+  if (process.platform !== 'win32') return Promise.resolve('');
+  return new Promise((resolve) => execFile('netstat', ['-ano', '-p', 'TCP'], { windowsHide: true, timeout: 10000 }, (e, out) => {
+    const line = !e && String(out).split(/\r?\n/).find((l) => l.includes(`:${port} `) && l.includes('LISTENING'));
+    const pid = line && line.trim().split(/\s+/).pop();
+    if (!pid) return resolve('');
+    execFile('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}').CommandLine`], { windowsHide: true, timeout: 15000 }, (e2, cmd) => resolve(e2 ? '' : String(cmd).trim()));
+  }));
+}
+const portOwnedElsewhere = async (w) => wtPorts.ownedElsewhere(await portOwnerCmd(w.port), w.path, [wt.WT_ROOT, ...(settings.worktrees || []).map((x) => x.path)]);
 let probeBusy = false;
 async function probeServers() {
   if (probeBusy || appQuiet()) return; probeBusy = true;
@@ -569,6 +669,7 @@ async function probeServers() {
     for (const w of settings.worktrees || []) {
       if (!w.path || !w.port || devServers.has(w.path)) continue;
       const up = await portListening(w.port), known = externalServers.get(w.path);
+      if (up && !known && (await portOwnedElsewhere(w))) continue; // another worktree's server on this port: not this card's
       if (up && !known) { const cfg = projectConfig(w.repo); const url = fillPort((cfg && cfg.urlTemplate) || 'http://localhost:{port}', w.port); externalServers.set(w.path, { port: w.port, url }); send({ type: 'wtServer', path: w.path, running: true, port: w.port, url }); }
       else if (!up && known) { externalServers.delete(w.path); send({ type: 'wtServer', path: w.path, running: false }); }
     }
@@ -690,7 +791,7 @@ function followPrompts() {
     if (!a.archived && a._turnFile !== a.jsonlFile && (!a._sidScanAt || now - a._sidScanAt > 15000)) {
       a._sidScanAt = now;
       // ponytail: head re-read every 15 s until the first turn lands, then never again for this file
-      if (hasTurnRecord(a.jsonlFile)) a._turnFile = a.jsonlFile;
+      if (transcriptKindOf(a.jsonlFile) === 'chat') a._turnFile = a.jsonlFile; // a headless `claude -p` file it was wrongly bound to is not its own
       const stamp = `"session_id":"${a.sessionId}"`;
       const hit = a._turnFile !== a.jsonlFile && touchedSince(a, a.createdAt || 0).find(file => { try { return readTail(file, 64 * 1024).text.includes(stamp); } catch { return false; } }); // the id is on nearly every record
       if (hit) {
@@ -755,7 +856,7 @@ function sendFullState() {
   if (settings.prCache) send({ type: 'prList', ...settings.prCache, error: null });
   if (settings.actionsCache) send({ type: 'actionsList', runs: settings.actionsCache, error: null });
   for (const [id, a] of agents) {
-    send({ type: 'agentCreated', id, cwd: a.cwd, sessionId: a.sessionId, title: a.title, customName: a.customName || false, createdAt: a.createdAt, agentName: a.agentName, archived: a.archived || false, archivedAt: a.archivedAt || null, account: a.account || null, procAt: (terminals.get(id) && terminals.get(id)._at) || null, chatHides: a.chatHides || [] });
+    send({ type: 'agentCreated', id, cwd: a.cwd, sessionId: a.sessionId, title: a.title, customName: a.customName || false, createdAt: a.createdAt, agentName: a.agentName, archived: a.archived || false, archivedAt: a.archivedAt || null, account: a.account || null, runAs: (terminals.has(id) && a.runAs) || null, procAt: (terminals.get(id) && terminals.get(id)._at) || null, chatHides: a.chatHides || [] });
     if (a.sleeping) send({ type: 'sleeping', id, on: true });
     if (a.lastPrompt) send({ type: 'prompt', id, text: a.lastPrompt });
     if (a.promptHistory.length) send({ type: 'promptHistory', id, prompts: [...a.promptHistory] });
@@ -789,8 +890,9 @@ function sendFullState() {
   fetchUsage();
 }
 
+const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 function claudeDir(projectPath) {
-  return path.join(os.homedir(), '.claude', 'projects', projectPath.replace(/[^a-zA-Z0-9]/g, '-'));
+  return path.join(PROJECTS_DIR, projectPath.replace(/[^a-zA-Z0-9]/g, '-'));
 }
 
 // All process cleanup is async — sync wmic/taskkill calls used to block the main
@@ -1003,7 +1105,7 @@ const SYSTEM_MSG_RE = /^<(?:command-name|local-command|system-reminder|task-noti
 function movesTurn(line) { try { return /^(assistant|user|progress)$/.test(JSON.parse(line).type); } catch { return false; } }
 // Claude's input box is up. Spaces arrive as cursor moves, so the stripped text has none;
 // in bypass mode the footer shows "shift+tab to cycle" instead of "? for shortcuts".
-const CLAUDE_READY_RE = /Welcome back|\?\s*for\s*shortcuts|shift\+tab\s*to\s*cycle|Try\s*["']/;
+const CLAUDE_READY_RE = new RegExp(String.raw`Welcome back|Try\s*["']|` + require('./chat-core').INPUT_BOX_RE.source); // a resumed CLI has no "Try" hint, and a narrow one only its mode line
 function isSystemMessage(text) { return SYSTEM_MSG_RE.test(text.trim()); }
 // Claude Code appends reminder-only user records while idle (e.g. after /rename) — not a turn start
 function isReminderOnly(text) { return text.trim().startsWith('<system-reminder>'); }
@@ -1115,8 +1217,8 @@ function watchScreen(id, d) {
   // Live turn timer on screen: the turn is running even if the transcript is quiet (a long
   // tool call is written only once the model finishes generating it) — the watchdog waits.
   if (liveTurnIn(text)) a.liveTurnAt = Date.now();
+  a._screenTail = ((a._screenTail || '') + text).slice(-3000); // kept while flagged too: readLines asks if the dialog is still up
   if (a.ptyPerm) return;
-  a._screenTail = ((a._screenTail || '') + text).slice(-3000);
   // Judge the screen, not the stream: a /resume or resize redraw replays old dialogs. Check every
   // 0.4 s while output flows; a dialog counts when two checks in a row see it at the bottom.
   if (!a._screenTimer) a._screenTimer = setTimeout(() => flagDialog(id), 400);
@@ -1131,11 +1233,27 @@ function flagDialog(id) {
   if (kind && !confirmed) a._screenTimer = setTimeout(() => flagDialog(id), 400); // look again even if output stopped
   if (!confirmed) return;
   const ask = kind === 'ask';
-  a._screenTail = ''; a._dialogSeen = null;
+  a._dialogSeen = null;
   a.ptyPerm = kind; a.permSent = true;
+  showPtyPerm(id, a);
+  notifyPermission(id, a);
+}
+// The flagged dialog as a waiting tool in the renderer (again after a toolsClear wiped it).
+function showPtyPerm(id, a) {
+  const ask = a.ptyPerm === 'ask';
   send({ type: 'toolStart', id, toolId: PTY_PERM_TOOL, status: ask ? 'Waiting for your answer' : 'Waiting for your permission', name: ask ? 'AskUserQuestion' : 'Permission' });
   send({ type: 'perm', id, ask });
-  notifyPermission(id, a);
+}
+// A flagged screen dialog the transcript moved past: cleared once it is gone from the bottom of the screen.
+function recheckPtyPerm(id) {
+  const a = agents.get(id); if (!a || a._ptyRecheck) return;
+  a._ptyRecheck = setTimeout(() => {
+    a._ptyRecheck = null;
+    if (!a.ptyPerm) return;
+    if (dialogAtEnd(a._screenTail)) return recheckPtyPerm(id);
+    clearPtyPerm(id, a);
+    if (a.permSent) { a.permSent = false; send({ type: 'permClear', id }); }
+  }, 1500);
 }
 function clearPtyPerm(id, a) {
   if (!a?.ptyPerm) return;
@@ -1256,6 +1374,9 @@ function chatDeliver(id, text, parts, erase, onSubmit, intoDialog = false) {
   const opts = { intoDialog, still: () => !e.done, onFail: failed, onSent: () => {
     send({ type: 'cliSent', id });
     if (intoDialog) return; // an answer: the transcript has it as the question's result, not a message
+    // the Chat view's messages are followed like typed ones: an agent bound to the wrong transcript (a headless
+    // `claude -p` taken for its /clear) moves to the file its message lands in, instead of sitting at "Sending…"
+    notePrompt(id, parts ? parts.filter(p => p.text).map(p => p.text).join('') : text);
     e.at = Date.now(); const l = unconfirmed.get(id) || []; if (!l.includes(e)) l.push(e); unconfirmed.set(id, l.slice(-20));
     // Idle and still not in the transcript: its Enter was lost (common right after a resume). Enter again; on an empty
     // box that's nothing. 4 s, not 10: the transcript has a sent message within a second or two.
@@ -1351,22 +1472,6 @@ function filePeek({ cwd, file, line, seq, all: whole }) {
     let lines = [], start = 0;
     if (p && !isBinaryFile(p)) try { const all = fs.readFileSync(p, 'utf8').split(/\r?\n/), n = Math.max(1, parseInt(line, 10) || 1); if (whole) { start = 1; lines = all.slice(0, 5000).map(s => s.slice(0, 500)); } else { start = Math.max(1, n - 4); lines = all.slice(start - 1, n + 6).map(s => s.slice(0, 300)); } } catch {}
     send({ type: 'filePeek', seq, path: p, start, line: parseInt(line, 10) || 0, lines });
-  });
-}
-// Everything the agent's folder has uncommitted (tracked changes against HEAD, plus new untracked files), for the
-// Chat view's session changes panel. Raw unified diff; the renderer parses it (chat-core.js parseUnified).
-function gitDiff({ id, cwd }) {
-  if (typeof cwd !== 'string' || !cwd) return;
-  const opts = { cwd, timeout: 20000, maxBuffer: 32 << 20, windowsHide: true };
-  execFile('git', ['diff', 'HEAD', '--no-color', '--unified=3', '--no-ext-diff'], opts, (err, out) => {
-    const diff = err ? '' : String(out).slice(0, 3 << 20);
-    execFile('git', ['ls-files', '--others', '--exclude-standard'], opts, (err2, out2) => {
-      const untracked = [];
-      for (const f of (err2 ? '' : String(out2)).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 30)) {
-        try { const p = path.join(cwd, f), st = fs.statSync(p); if (st.size < 200000) untracked.push({ file: f, text: fs.readFileSync(p, 'utf8').split(/\r?\n/).slice(0, 400).join('\n') }); } catch {}
-      }
-      send({ type: 'gitDiff', id, cwd, diff, untracked, error: err ? String(err.message).slice(0, 200) : '' });
-    });
   });
 }
 
@@ -1532,7 +1637,7 @@ function saveState() {
     let jsonlSize = 0;
     try { jsonlSize = fs.statSync(a.jsonlFile).size; } catch {}
     const termProc = terminals.get(id);
-    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
+    agentEntries.push({ chatHides: a.chatHides || [], cwd: a.cwd, sessionId: a.sessionId, lastPrompt: a.lastPrompt, lastText: a.lastText, title: a.title, aiTitle: a.aiTitle || '', rcTitle: a.rcTitle, customName: a.customName || false, createdAt: a.createdAt, wasActive, jsonlSize, pid: termProc?.pid || null, ptyKey: termProc?.key || null, mcpToken: termProc?.key && mcpServer ? mcpServer.mintToken(id) : null, agentName: a.agentName, account: a.account || null, runAs: termProc && a.runAs ? a.runAs : null, stats: a.stats, promptHistory: a.promptHistory, cronCount: a.cronCount, archived: a.archived || false, archivedAt: a.archivedAt || null, termSize: lastTermSize.get(a.id) || null, pageUrl: a.pageUrl || null, servers: [...(serverPorts.get(a.id) || [])] });
   }
   const state = { agents: agentEntries, settings };
   try {
@@ -1638,7 +1743,8 @@ function restoreAgents(state) {
   for (const entry of saved) {
     const { cwd, sessionId, lastPrompt, lastText, title, customName, createdAt } = entry;
     if (!cwd || !sessionId) continue; // skip corrupted entries
-    const jsonlFile = path.join(claudeDir(cwd), `${sessionId}.jsonl`);
+    const ownFile = path.join(claudeDir(cwd), `${sessionId}.jsonl`);
+    const jsonlFile = findSessionFile(PROJECTS_DIR, ownFile) || ownFile; // in a worktree it entered: without it the agent would start a blank session
     const id = nextId++;
     if (entry.termSize && entry.termSize.cols > 0) lastTermSize.set(id, entry.termSize); // spawn at the size this terminal had last time
 
@@ -1656,7 +1762,7 @@ function restoreAgents(state) {
       lastText: lastText || '', lastPrompt: lastPrompt || '', title: title || '', aiTitle: entry.aiTitle || '', rcTitle: entry.rcTitle, customName: customName || false,
       promptHistory: entry.promptHistory || [], chatHides: Array.isArray(entry.chatHides) ? entry.chatHides : [], titlePending: false, createdAt: createdAt || Date.now(),
       crashCount: 0, cronCount: entry.cronCount || 0, compacting: false, orphanAlive: false, agentName: agentName, spinnerText: '',
-      archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null,
+      archived: entry.archived || false, archivedAt: entry.archivedAt || null, account: entry.account || null, runAs: entry.runAs || null,
       stats: savedStats, pageUrl: entry.pageUrl || '', // the page its browser showed, reopened when you next focus it
     };
     // ponytail: one sync JSONL read per agent, only until aiTitle is in saved state
@@ -1667,7 +1773,7 @@ function restoreAgents(state) {
     restoredNames.add(agent.agentName);
     agentEntries.push({ id, entry });
     // Register JSONL immediately (Phase 1) to prevent scanForNewJsonlFiles from reassigning stale files
-    registerKnownJsonl(claudeDir(cwd), jsonlFile);
+    registerKnownJsonl(path.dirname(jsonlFile), jsonlFile);
     console.log(`[Overlord] Restored agent ${id}: session=${sessionId} cwd=${cwd}`);
   }
 
@@ -1821,7 +1927,7 @@ function restoreAgents(state) {
       // Set fileOffset from actual file size for live watching
       try { agent.fileOffset = fs.statSync(agent.jsonlFile).size; } catch {}
 
-      registerKnownJsonl(claudeDir(agent.cwd), agent.jsonlFile);
+      registerKnownJsonl(path.dirname(agent.jsonlFile), agent.jsonlFile);
       if (fs.existsSync(agent.jsonlFile) && !watchers.has(id) && !polls.has(id)) startWatch(id);
 
       // Pre-warm terminals in the background (staggered — concurrent `claude`
@@ -1867,6 +1973,7 @@ function handleTermExit(id, exitCode) {
   const a = agents.get(id);
   if (!a) return;
   terminals.delete(id);
+  setRunAs(a, undefined);
   if (!a.archived) resendUnconfirmed(id); // they wait for the next CLI (auto-resume, restart); none comes → back to the box
   const hadBg = a.bgTasks?.size > 0;
   a.bgTasks?.clear(); // background shells/agents die with the Claude process
@@ -2010,6 +2117,7 @@ function doSpawnTerminal(id, attached) {
     if (attached) {
       // Same Claude process as before the restart: it's already at its prompt or mid-turn.
       a.claudeReady = true;
+      if (a.runAs) send({ type: 'agentRunAs', id, runAs: a.runAs }); // same process, same login as before the restart
       a._resumeHandled = true; // its boot output is long gone — nothing to scan for resume errors
       termBufSet(id, (proc.replay || '').slice(-TERM_BUFFER_MAX));
       if (proc.replay) send({ type: 'termData', id, data: proc.replay });
@@ -2018,6 +2126,7 @@ function doSpawnTerminal(id, attached) {
       try { proc.resize(sz.cols, Math.max(1, sz.rows - 1)); } catch {}
       setTimeout(() => { try { proc.resize(sz.cols, sz.rows); } catch {} }, 150);
     } else {
+      setRunAs(a, a.account || loadAccounts().activeLabel || null); // the account chip shows what it really runs on
       a.bgTasks?.clear(); a._loginMove = false; // a new Claude process: the old one's background tasks died with it, and it starts on the active login
       applyLastTermSize(id, proc);
       a.claudeReady = false; // respawn: wait for Claude's prompt again before injecting peer messages
@@ -2384,8 +2493,23 @@ function startWatch(id) {
   readLines(id);
 }
 
+// The agent entered or left a worktree mid-chat: the CLI moved its transcript (same session, same content) to that
+// folder's project dir. Read on from where we were; without this the chat went blank and its status froze.
+function followMovedTranscript(id) {
+  const a = agents.get(id); if (!a || a._moving || fs.existsSync(a.jsonlFile)) return false;
+  const to = findSessionFile(PROJECTS_DIR, a.jsonlFile); if (!to) return false;
+  console.log(`[Overlord] agent ${id}'s transcript moved to ${to}`);
+  try { fs.unwatchFile(a.jsonlFile); } catch {}
+  a.jsonlFile = to;
+  registerKnownJsonl(path.dirname(to), to);
+  if (id === timelineAgentId) send({ type: 'timelineData', id, events: getFullTimeline(id) }); // opened while the file was away: it got an empty chat
+  startWatch(id);
+  return true;
+}
+
 function readLines(id) {
   const a = agents.get(id); if (!a) return;
+  if (followMovedTranscript(id)) return; // startWatch read it
   try {
     const st = fs.statSync(a.jsonlFile);
     if (st.size < a.fileOffset) { a.fileOffset = 0; a.lineBuffer = ''; } // file truncated/replaced
@@ -2403,7 +2527,11 @@ function readLines(id) {
     if (a.crashed && lines.some(timelineCore.isLiveLine)) { a.crashed = false; send({ type: 'crashCleared', id }); } // it's writing again: resumed (the window kept "Crashed — auto-resuming" after a restart)
     // Only turn progress ends a pending ask/permission — queued notifications, attachments etc. do not
     // Another subagent's progress isn't an answer to the dialog on screen (answering it goes through handleTermInput).
-    if (!a.askIds?.size && lines.some(l => movesTurn(l) && !(a.ptyPerm && /"type":"progress"/.test(l)))) { clrTimer(id, permTimers); clearPtyPerm(id, a); if (a.permSent) { a.permSent = false; logToRenderer(`[ASKDBG] agent ${id}: batch of ${lines.length} line(s) cleared perm at ${new Date().toISOString()} :: ${lines.filter(l=>l.trim()).map(l=>{try{const r=JSON.parse(l);const c=r.message?.content;return r.type+(Array.isArray(c)?'['+c.map(b=>b.name||b.type).join(',')+']':'');}catch{return 'unparsed';}}).join(' | ')}`); send({ type: 'permClear', id }); } }
+    // A dialog still at the bottom of the screen isn't answered by the main thread moving on: a background sub-agent's
+    // prompt stays up while the main turn writes its reply and ends. Look again once the screen has settled.
+    const moved = !a.askIds?.size && lines.some(l => movesTurn(l) && !(a.ptyPerm && /"type":"progress"/.test(l)));
+    if (moved && a.ptyPerm && dialogAtEnd(a._screenTail)) recheckPtyPerm(id);
+    else if (moved) { clrTimer(id, permTimers); clearPtyPerm(id, a); if (a.permSent) { a.permSent = false; logToRenderer(`[ASKDBG] agent ${id}: batch of ${lines.length} line(s) cleared perm at ${new Date().toISOString()} :: ${lines.filter(l=>l.trim()).map(l=>{try{const r=JSON.parse(l);const c=r.message?.content;return r.type+(Array.isArray(c)?'['+c.map(b=>b.name||b.type).join(',')+']':'');}catch{return 'unparsed';}}).join(' | ')}`); send({ type: 'permClear', id }); } }
     for (const line of lines) { if (line.trim()) parseLine(id, line); }
   } catch (e) { logToRenderer(`[readLines] Agent ${id} error: ${e.message} — file: ${a.jsonlFile}`); }
 }
@@ -2423,9 +2551,10 @@ function parseLine(id, line) {
     // Ledger moved while at the prompt (e.g. a background task finished) → re-show status
     if (applyBgRecord(a.bgTasks ||= new Set(), r) && a.isWaiting) { send({ type: 'status', id, status: shownStatus(a) }); moveIfIdle(id); } // last background task done: may move logins now
     // Esc: an interrupted turn writes no turn_duration, only this note — the agent is back at the prompt.
-    if (r.type === 'user' && !a.isWaiting) {
+    // A turn the API failed (login expired, overload) writes none either: its error entry ends it.
+    if ((r.type === 'user' || r.isApiErrorMessage) && !a.isWaiting) {
       const c = r.message && r.message.content, t = typeof c === 'string' ? c : Array.isArray(c) ? ((c.find(b => b.type === 'text') || {}).text || '') : '';
-      if (/^\[Request interrupted by user/.test(t)) {
+      if (r.isApiErrorMessage || /^\[Request interrupted by user/.test(t)) {
         clrTimer(id, permTimers);
         if (a.toolIds.size > 0) { a.toolIds.clear(); a.toolStatuses.clear(); a.toolNames.clear(); a.subToolIds.clear(); a.subToolNames.clear(); send({ type: 'toolsClear', id }); }
         a.isWaiting = true; a.permSent = false; a.spinnerText = '';
@@ -2541,8 +2670,10 @@ function parseLine(id, line) {
       a.askIds?.clear();
       a.stats.lastTurnAt = Date.parse(r.timestamp) || Date.now(); // "Stale" filter
       send({ type: 'stats', id, stats: a.stats });
-      if (a.toolIds.size > 0) { a.toolIds.clear(); a.toolStatuses.clear(); a.toolNames.clear(); a.subToolIds.clear(); a.subToolNames.clear(); send({ type: 'toolsClear', id }); }
-      a.isWaiting = true; a.permSent = false; a.hadTools = false; a.turnTools = 0; a.crashCount = 0; a.spinnerText = ''; a.peerAutoSends = 0;
+      if (a.toolIds.size > 0) { a.toolIds.clear(); a.toolStatuses.clear(); a.toolNames.clear(); a.subToolIds.clear(); a.subToolNames.clear(); send({ type: 'toolsClear', id }); if (a.ptyPerm) showPtyPerm(id, a); }
+      a.isWaiting = true; a.permSent = !!a.ptyPerm; a.hadTools = false; a.turnTools = 0; a.crashCount = 0; a.peerAutoSends = 0; // a sub-agent's dialog on screen outlives the turn
+      // The renderer drops its verb only on 'waiting'; with background agents still running the status stays active.
+      if (a.spinnerText) { a.spinnerText = ''; send({ type: 'spinnerText', id, text: '' }); }
       // Orphaned process finished its turn — safe to spawn a real terminal now
       if (a.orphanAlive) {
         a.orphanAlive = false;
@@ -2617,19 +2748,19 @@ function registerKnownJsonl(projectDir, filePath) {
 }
 
 // A transcript holding a prompt or a reply (its first 256 KB), not only hooks and bookkeeping.
-function hasTurnRecord(file) {
+function transcriptKindOf(file) {
   try {
     const fd = fs.openSync(file, 'r');
-    try { const buf = Buffer.alloc(Math.min(256 * 1024, fs.fstatSync(fd).size)); fs.readSync(fd, buf, 0, buf.length, 0); return /^\{[^\n]*"type":"(user|assistant)"/m.test(buf.toString('utf-8')); }
+    try { const buf = Buffer.alloc(Math.min(256 * 1024, fs.fstatSync(fd).size)); fs.readSync(fd, buf, 0, buf.length, 0); return require('./chat-core').transcriptKind(buf.toString('utf-8')); }
     finally { fs.closeSync(fd); }
-  } catch { return false; }
+  } catch { return 'none'; }
 }
 
 function scanForNewJsonlFiles() {
   // Group agents by projectDir
   const byDir = new Map(); // projectDir -> [agentId, ...]
   for (const [id, a] of agents) {
-    const dir = claudeDir(a.cwd);
+    const dir = path.dirname(a.jsonlFile); // not its cwd's: in a worktree it entered, a /clear writes there
     let arr = byDir.get(dir); if (!arr) { arr = []; byDir.set(dir, arr); }
     arr.push(id);
   }
@@ -2641,7 +2772,12 @@ function scanForNewJsonlFiles() {
     for (const file of files) {
       if (known.has(file)) continue;
       known.add(file);
+      if ([...agents.values()].some(a => a.sessionId === path.basename(file, '.jsonl'))) continue; // an agent's own session, moved here by EnterWorktree
       // New JSONL found — find which agent ran /clear
+      // A headless `claude -p` (the release advisor, a script) writes here too: following it froze the agent's
+      // chat on that one-shot answer while its real session went on. Never an agent's new chat.
+      const kind = transcriptKindOf(file);
+      if (kind === 'headless') continue;
       let targetId = null;
       const candidates = [];
       for (const id of ids) {
@@ -2656,7 +2792,7 @@ function scanForNewJsonlFiles() {
         // bridge file (hooks, "remote-control is active") while the conversation goes on in the old one, and
         // following it blanked the card and froze the Chat view. Looked at again on the next scan.
         // ponytail: re-reads a bridge file's head every scan; it stays a few KB.
-        if (!pendingClearAgents.has(targetId) && !hasTurnRecord(file)) { known.delete(file); continue; }
+        if (!pendingClearAgents.has(targetId) && kind === 'none') { known.delete(file); continue; }
       } else if (candidates.length > 1) {
         // Primary: use pendingClearAgents to identify which agent ran /clear
         for (const id of candidates) {
@@ -4071,6 +4207,37 @@ function backfillUsageCosts() {
 }
 let lastUsage = null;
 
+// Your claude.ai login from Chrome, handed over by chrome-extension/ (Google SSO stays in your own browser). Loopback only,
+// from the extension's fixed origin only, write-only: it lands in the jar of each Overlord account whose organization
+// it belongs to, and that account's Claude chat reloads signed in. Self-check of the pure parts: claude-chat.test.js
+function startClaudeLoginServer() {
+  const orgOf = (creds) => creds?.claudeAiOauth?.organizationUuid || null;
+  const srv = http.createServer((req, res) => {
+    const done = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method !== 'POST' || req.url !== '/claude-login' || req.headers.origin !== EXT_ORIGIN) return done(403, { error: 'forbidden' });
+    let raw = ''; req.on('data', (c) => { raw += c; if (raw.length > 256 * 1024) req.destroy(); });
+    req.on('end', async () => {
+      try {
+        const { cookies, orgs } = JSON.parse(raw);
+        let mainCreds = null; try { mainCreds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
+        const accounts = [{ key: getAccountEmail(), org: orgOf(mainCreds) }, ...loadAccounts().accounts.map((a) => ({ key: a.label, org: orgOf(a.credentials) }))];
+        const jars = jarsForOrgs(orgs, accounts), list = webCookies(cookies), sk = (list.find((c) => c.name === 'sessionKey') || {}).value;
+        if (!sk) return done(400, { error: 'no claude.ai login' });
+        for (const key of jars) {
+          const partition = claudeWebPartition(key), ses = require('electron').session.fromPartition(partition);
+          const had = (await ses.cookies.get({ url: 'https://claude.ai/', name: 'sessionKey' }))[0];
+          if (had && had.value === sk) continue; // the extension re-sends every 5 minutes: same login, nothing to do
+          for (const c of list) await ses.cookies.set(c).catch((e) => flog(`claude login: cookie ${c.name}: ${e.message}`));
+          flog(`claude login from Chrome → ${key}`);
+          if (claudeChat) claudeChat.reloadPartition(partition);
+        }
+        done(200, { accounts: jars.length });
+      } catch (e) { done(400, { error: e.message }); }
+    });
+  });
+  srv.on('error', (e) => flog(`claude login server: ${e.message}`)); // port taken (a second Overlord): the extension reaches the first
+  srv.listen(LOGIN_PORT, '127.0.0.1');
+}
 function getApiKey() {
   try {
     const creds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
@@ -4116,8 +4283,6 @@ function refreshAuthStatus(force) {
       if (!err) {
         try {
           _cachedAuthStatus = JSON.parse(stdout.trim());
-          const data = loadAccounts(), real = !credGuard && acctCore.realActive(data, _cachedAuthStatus.email);
-          if (real) { flog('active login is really', real, 'not', data.activeLabel); data.activeLabel = real; saveAccountsFile(data); }
           send({ type: 'accountInfo', ...getCurrentAccountInfo() });
         } catch {}
       }
@@ -4141,7 +4306,7 @@ function getCurrentAccountInfo() {
     email,
     meta,
     hasCredentials,
-    accounts: data.accounts.map(a => ({ label: a.label, email: a.email, meta: a.meta })),
+    accounts: data.accounts.map(a => ({ label: a.label, email: a.email, meta: a.meta, signedIn: a.label === data.activeLabel ? hasCredentials : !acctCore.needsSignIn(data, a) })),
   };
 }
 
@@ -4154,19 +4319,26 @@ async function switchAccount(label, auto) {
       if (so?.refreshToken && !acctCore.validToken(so, Date.now())) {
         try { await acctCore.mintUsageToken(pre); saveMinted(pre); } catch (e) { flog('switch: refresh of saved login failed:', e.message); }
       }
+      // Labels drift: a save under a stale activeLabel once put mrnadel's token under mrnadel2, so both bars
+      // read one login. Ask the server whose each token is (before the load below: no await after it).
+      let curCreds = null; try { curCreds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
+      const [curWho, targetWho] = await Promise.all([acctCore.profileEmail(curCreds?.claudeAiOauth?.accessToken),
+        acctCore.profileEmail(findAccount(loadAccounts(), label)?.credentials?.claudeAiOauth?.accessToken)]);
       const data = loadAccounts();
       const target = data.accounts.find(a => a.label === label);
       if (!target) return;
-      // Save current credentials under active label before switching (a login the CLI blanked after a
+      // Save the current login under the account it really is (a login the CLI blanked after a
       // failed refresh is not saved over the last good copy)
-      if (data.activeLabel) {
-        try {
-          const curCreds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
-          const curIdx = data.accounts.findIndex(a => a.label === data.activeLabel);
-          if (curIdx >= 0 && curCreds?.claudeAiOauth?.accessToken) { data.accounts[curIdx].credentials = curCreds; data.accounts[curIdx].meta = getAccountMeta(); }
-        } catch {}
+      const curLabel = curWho ? acctCore.labelOf(data, curWho) : data.activeLabel;
+      const curIdx = data.accounts.findIndex(a => a.label === curLabel);
+      if (curIdx >= 0 && curCreds?.claudeAiOauth?.accessToken) { data.accounts[curIdx].credentials = curCreds; data.accounts[curIdx].meta = getAccountMeta(); }
+      if (acctCore.needsSignIn(data, target, targetWho)) {
+        flog('switch:', label, 'needs a sign-in: holds', targetWho ? 'a login of ' + targetWho : 'no login');
+        saveAccountsFile(data);
+        if (!auto) signInAs(target);
+        return;
       }
-      const fromLabel = data.activeLabel;
+      const fromLabel = curLabel || data.activeLabel;
       fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(target.credentials, null, 2));
       data.activeLabel = target.label;
       saveAccountsFile(data);
@@ -4178,7 +4350,14 @@ async function switchAccount(label, auto) {
       // Saved creds carry a refresh token — only open the browser if the CLI says they're dead.
       refreshAuthStatus(true).then(() => {
       if (_cachedAuthStatus?.loggedIn || auto) { guardCreds(fromLabel, target.credentials?.claudeAiOauth?.accessToken); fetchUsage(); return; } // auto: never pop a browser unasked
-      const switchLoginProc = spawn('claude', ['auth', 'login'], { shell: true, stdio: 'ignore', detached: true });
+      signInAs(target);
+      });
+}
+// `claude auth login` in the browser; whichever account is signed in is saved under its own label.
+function signInAs(target) {
+      send({ type: 'toast', text: `Sign in as ${target.label} in the browser` });
+      const hint = /^[a-z0-9_.+-]+@[a-z0-9.-]+$/i.test(target.email || '') ? ['--email', target.email] : []; // goes through a shell
+      const switchLoginProc = spawn('claude', ['auth', 'login', ...hint], { shell: true, stdio: 'ignore', detached: true });
       switchLoginProc.unref();
       let switchPrevToken = getApiKey();
       const switchCheckInterval = setInterval(() => {
@@ -4186,14 +4365,20 @@ async function switchAccount(label, auto) {
         if (newToken && newToken !== switchPrevToken) {
           clearInterval(switchCheckInterval);
           _cachedAuthStatus = null;
-          refreshAuthStatus(true).then(() => {
+          Promise.all([acctCore.profileEmail(newToken), refreshAuthStatus(true)]).then(([who]) => {
             const switchData = loadAccounts();
-            const switchIdx = switchData.accounts.findIndex(a => a.label === target.label);
+            const lbl = (who && acctCore.labelOf(switchData, who)) || (who ? null : target.label);
+            if (who && lbl !== target.label) send({ type: 'toast', text: `Signed in as ${who}, not ${target.label}` });
+            const switchIdx = switchData.accounts.findIndex(a => a.label === lbl);
             if (switchIdx >= 0) {
               try { switchData.accounts[switchIdx].credentials = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
               switchData.accounts[switchIdx].meta = getAccountMeta();
-              switchData.accounts[switchIdx].email = getAccountEmail();
+              switchData.accounts[switchIdx].email = who || getAccountEmail();
+              delete switchData.accounts[switchIdx].usageToken;
+              const from = switchData.activeLabel;
+              switchData.activeLabel = lbl;
               saveAccountsFile(switchData);
+              if (from !== lbl) { lastUsage = null; send({ type: 'usage', usage: null }); moveAgentsToLogin(); guardCreds(from, newToken); } // the switch happens here
             }
             send({ type: 'accountInfo', ...getCurrentAccountInfo() });
             fetchUsage();
@@ -4201,7 +4386,6 @@ async function switchAccount(label, auto) {
         }
       }, 1000);
       setTimeout(() => clearInterval(switchCheckInterval), 120000);
-      });
 }
 
 // ── Auto-switch: the active login nears a limit (session, week or a model cap) → the saved login
@@ -4215,7 +4399,7 @@ async function maybeAutoSwitch(usage) {
   autoSwitching = true;
   try {
     const others = []; // one at a time: each read may rotate and save that login's refresh token
-    for (const a of data.accounts) if (a.label !== data.activeLabel) others.push({ label: a.label, usage: await accountUsage(a.label).catch(() => null) });
+    for (const a of data.accounts) if (a.label !== data.activeLabel && !acctCore.needsSignIn(data, a)) others.push({ label: a.label, usage: await accountUsage(a.label).catch(() => null) });
     const to = pickSwitchTarget(usage, others);
     if (!to) return;
     flog('auto-switch:', data.activeLabel, '->', to, JSON.stringify(usage));
@@ -4253,17 +4437,30 @@ function unguardCreds() {
   if (!credGuard) return;
   clearTimeout(credGuard.timer); fs.unwatchFile(CREDENTIALS_PATH, checkCreds); credGuard = null;
 }
-function checkCreds() {
+async function checkCreds() {
   if (!credGuard) return;
   let cur; try { cur = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch { return; }
   if (!cur?.claudeAiOauth?.accessToken || cur.claudeAiOauth.accessToken === credGuard.token) return;
-  const data = loadAccounts(), from = findAccount(data, credGuard.fromLabel), to = findAccount(data, data.activeLabel);
+  const g = credGuard, who = await acctCore.profileEmail(cur.claudeAiOauth.accessToken);
+  if (credGuard !== g) return;
+  credGuard.token = cur.claudeAiOauth.accessToken;
+  const data = loadAccounts(), owner = (who && acctCore.labelOf(data, who)) || credGuard.fromLabel;
+  if (owner === data.activeLabel) { const me = findAccount(data, owner); if (me) { me.credentials = cur; saveAccountsFile(data); } return; } // its own refresh
+  const from = findAccount(data, owner), to = findAccount(data, data.activeLabel);
   if (!from || !to?.credentials) return unguardCreds();
   from.credentials = cur; saveAccountsFile(data);
   fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(to.credentials, null, 2));
-  flog('credentials reverted to', credGuard.fromLabel, 'by an old-login refresh; put', data.activeLabel, 'back');
+  credGuard.token = to.credentials.claudeAiOauth?.accessToken;
+  flog('credentials reverted to', owner, 'by an old-login refresh; put', data.activeLabel, 'back');
 }
 
+// The login an agent's running claude was started on: { label } (label null = an unsaved main login), null = not running.
+// a.account / activeLabel say where it should run; until an idle restart moves it the two differ (index.html agentLogin).
+function setRunAs(a, label) {
+  const v = label === undefined ? null : { label };
+  if (JSON.stringify(a.runAs || null) === JSON.stringify(v)) return;
+  a.runAs = v; send({ type: 'agentRunAs', id: a.id, runAs: v });
+}
 // ── Agents pinned to another saved login (account-core.js) ──
 const acctCore = require('./account-core');
 const findAccount = (data, label) => data.accounts.find(x => x.label === label);
@@ -4345,16 +4542,44 @@ function saveMinted(acct) {
   const d = loadAccounts(), f = findAccount(d, acct.label);
   if (f) { f.credentials = acct.credentials; f.usageToken = acct.usageToken; saveAccountsFile(d); }
 }
+// Asks the profile endpoint who each live token belongs to (the CLI's and every saved one) and files
+// them back under the right logins, the CLI's login becoming the active one. See reconcileLogins.
+let _reconciling = null;
+function reconcileLogins() {
+  if (_reconciling) return _reconciling;
+  return (_reconciling = (async () => {
+    const now = Date.now(), cli = getApiKey(), toks = new Set(cli ? [cli] : []);
+    for (const a of loadAccounts().accounts) for (const t of [a.credentials?.claudeAiOauth, a.usageToken]) if (t?.accessToken && t.expiresAt > now) toks.add(t.accessToken);
+    const who = {};
+    for (const t of toks) { const e = await acctCore.profileEmail(t); if (e) who[t] = e; }
+    if (credGuard) return false; // agents still on the old login rewrite the credentials file meanwhile
+    const data = loadAccounts(), from = data.activeLabel; // re-read: nothing awaits between here and the save
+    if (!acctCore.reconcileLogins(data, cli && who[cli], who)) return false;
+    flog('logins reconciled: active', from, '->', data.activeLabel);
+    saveAccountsFile(data);
+    lastUsage = null;
+    send({ type: 'accountInfo', ...getCurrentAccountInfo() });
+    return true;
+  })().catch((e) => { flog('reconcile logins failed:', e); return false; }).finally(() => { _reconciling = null; }));
+}
+
 // Another login's usage, read with an 8h token from its saved refresh token.
 async function accountUsage(label) {
   const data = loadAccounts(), acct = findAccount(data, label);
   if (!acct) return null;
   // The active login's saved refresh token is the CLI's: minting from it would revoke the CLI's copy.
   if (label === data.activeLabel) return requestOauthUsage(getApiKey());
-  let t = acctCore.validToken(acct.usageToken, Date.now());
-  if (!t) { t = await acctCore.mintUsageToken(acct); saveMinted(acct); }
+  let t = acctCore.validToken(acct.usageToken, Date.now()), minted = false;
+  if (!t) { t = await acctCore.mintUsageToken(acct); minted = true; }
+  if (!_ownTokens.has(t)) {
+    const who = await acctCore.profileEmail(t);
+    if (who && acctCore.labelOf(loadAccounts(), who) !== label) throw new Error(`${label}'s saved login is ${who}: sign in again`);
+    if (who) _ownTokens.add(t);
+  }
+  if (minted) saveMinted(acct);
   return requestOauthUsage(t);
 }
+const _ownTokens = new Set(); // ponytail: grows by one per 8h token per login; fine for an app restarted weekly
 
 // Usage comes from the OAuth usage endpoint first (one GET, every bucket incl. per-model caps,
 // no tokens spent — what Claude Code's /usage screen reads). It is undocumented, so any failure
@@ -4369,8 +4594,13 @@ function fetchUsage() {
     return;
   }
   usageInFlight = true;
-  if (apiKey !== _usageKey) { if (_usageKey) refreshAuthStatus(true); _usageKey = apiKey; } // the CLI's login changed under us
-  requestOauthUsage(apiKey).then((usage) => {
+  let ready = Promise.resolve();
+  if (apiKey !== _usageKey) { // first read, or the CLI's login changed under us: check who it really is first
+    if (_usageKey) refreshAuthStatus(true);
+    _usageKey = apiKey;
+    ready = reconcileLogins();
+  }
+  ready.then(() => requestOauthUsage(apiKey)).then((usage) => {
     usageInFlight = false;
     usage.fetchedAt = Date.now();
     lastUsage = usage;
@@ -4613,7 +4843,9 @@ function handleTermInput(id, data, shown) {
   // for a question only Enter, Esc or a number — arrow keys just move through the options.
   { const a = agents.get(id);
     const answered = a?.ptyPerm === 'ask' ? (data.includes('\r') || data === '\x1b' || /^\d$/.test(data)) : (a?.ptyPerm && !/^\x1b\[[IO]$/.test(data));
-    if (answered) { clearPtyPerm(id, a); a.permSent = false; send({ type: 'permClear', id }); } }
+    // A question the transcript holds open (askIds) ends with its tool_result: a number only ticks a pick-several box or
+    // steps to the next tab, so the agent still needs you (it read "active" while waiting on the answer).
+    if (answered) { clearPtyPerm(id, a); if (!a.askIds?.size) { a.permSent = false; send({ type: 'permClear', id }); } } }
   const t = terminals.get(id);
   if (!t) {
     // PTY not yet spawned — queue input, flushed after spawn. A key for an agent asleep (CPU saving) wakes it;
@@ -4807,14 +5039,19 @@ function findWorktree(p) { return (settings.worktrees || []).find(w => w.path ==
 // Sticky base port per worktree, allocated GLOBALLY across all repos so two worktrees
 // (even in different repos of the same feature) never share a port. portStep (default 10)
 // leaves room for a repo's secondary ports (BFF, client) as PORT+1, PORT+2.
-function nextBasePort(repo) {
+// A port something already listens on is skipped too: a removed worktree's server can outlive its settings entry.
+async function nextBasePort(repo) {
   const cfg = projectConfig(repo) || {};
   const base = Number(cfg.basePort) || 5170;
   const step = Number(cfg.portStep) || 10;
   const used = new Set((settings.worktrees || []).filter(w => w.port).map(w => w.port));
-  let port = base;
-  while (used.has(port)) port += step;
-  return port;
+  const listening = new Set();
+  for (let port = base; port < base + 100 * step; port += step) {
+    if (used.has(port)) continue;
+    if (!(await portListening(port))) break;
+    listening.add(port);
+  }
+  return wtPorts.pickBasePort({ base, step, used, listening });
 }
 
 // A feature agent is about to edit a file (its edit hook asked, see mcp/agent-config.js). A file in a
@@ -4892,20 +5129,95 @@ function deleteWorktreeFolder({ repo, path: dest, branch }, deleteBranch) {
 
 // Closed worktrees whose branch had an open PR (wt-cleanup.js): folder and branch go once that PR merges.
 const wtCleanup = require('./wt-cleanup');
+
+// Remove a feature's worktree: its dev server and agents stop, it leaves the sidebar, its folder goes in the background.
+// msg: { path, deleteBranch, defer: { pr, slug } (folder and branch wait for that PR to merge), deleteFolder (also an adopted one) }.
+function removeWorktreeEntry(msg) {
+  const entry = findWorktree(msg.path);
+  if (!entry) return { removed: false };
+  stopDevServer(msg.path);
+  for (const [id, a] of agents) { if (holders.insideDir(a.cwd, msg.path)) closeAgent(id); } // also agents working in a subfolder
+  // Optimistic: drop from state + UI now so it feels instant; deleting node_modules
+  // (thousands of files) is slow, so run the actual git worktree removal in the background.
+  settings.worktrees = (settings.worktrees || []).filter(w => w.path !== msg.path);
+  saveState();
+  send({ type: 'settings', settings: publicSettings() });
+  if (entry.adopted && !msg.deleteFolder) { send({ type: 'toast', text: `${path.basename(entry.path)} left the feature; folder kept` }); return { removed: true, folder: 'kept' }; }
+  const d = msg.defer; // { pr, slug }: its branch has an open PR, so the folder and branch wait for the merge
+  if (d && Number(d.pr) > 0 && wtCleanup.prQueryArgs(d.slug, entry.branch)) {
+    settings.pendingCleanups = wtCleanup.addPending(settings.pendingCleanups, { repo: entry.repo, path: entry.path, branch: entry.branch, slug: d.slug, pr: Number(d.pr), at: Date.now() });
+    saveState();
+    send({ type: 'toast', text: `${entry.branch}: deleted when PR #${Number(d.pr)} merges` });
+    return { removed: true, folder: 'after-merge' };
+  }
+  deleteWorktreeFolder(entry, msg.deleteBranch);
+  return { removed: true, folder: 'deleting' };
+}
 // { path: { pr, slug } } for each worktree whose branch has an open PR; the Remove dialog words itself from it.
+async function openPrFor(entry) {
+  if (!entry || !entry.branch) return null;
+  const info = await checkoutInfo(entry.path).catch(() => null);
+  const args = info && wtCleanup.prQueryArgs(info.repo, entry.branch);
+  if (!args) return null;
+  const res = await ghJson(args, 10000);
+  const pr = wtCleanup.openPrOf(res && res.data);
+  return pr ? { pr, slug: info.repo } : null;
+}
 async function worktreeRemovePlan(paths) {
   const plans = {};
   await Promise.all(paths.map(async (p) => {
     const entry = findWorktree(p);
-    if (!entry || entry.adopted || !entry.branch) return;
-    const info = await checkoutInfo(entry.path).catch(() => null);
-    const args = info && wtCleanup.prQueryArgs(info.repo, entry.branch);
-    if (!args) return;
-    const res = await ghJson(args, 10000);
-    const pr = wtCleanup.openPrOf(res && res.data);
-    if (pr) plans[p] = { pr, slug: info.repo };
+    if (!entry || entry.adopted) return;
+    const plan = await openPrFor(entry);
+    if (plan) plans[p] = plan;
   }));
   return plans;
+}
+// Safe-to-delete badge per worktree (wt-status.js): dirty / unpushed / open (pushed, not in base) / merged.
+const wtStatusLib = require('./wt-status');
+const wtStatuses = {}; // path -> { level, dirty, unpushed, ahead, pr? }
+let wtStatusBusy = null;
+// One worktree after another: a handful of git calls each, never a burst. paths: only these (default all).
+function refreshWorktreeStatus(paths) {
+  if (wtStatusBusy) return wtStatusBusy.then(() => refreshWorktreeStatus(paths));
+  wtStatusBusy = (async () => {
+    const want = paths && new Set(paths.map(p => String(p).toLowerCase()));
+    const list = (settings.worktrees || []).filter(w => !want || want.has(w.path.toLowerCase()));
+    const out = {};
+    for (const w of list) {
+      if (!fs.existsSync(w.path) || w.status === 'setup') continue;
+      const st = await wtStatusLib.worktreeStatus(w.path, w.base || 'dev').catch(() => ({ level: 'unknown' }));
+      if (st.level === 'open') { const plan = await openPrFor(w).catch(() => null); if (plan) { st.pr = plan.pr; st.prUrl = `https://github.com/${plan.slug}/pull/${plan.pr}`; } }
+      out[w.path] = wtStatuses[w.path] = st;
+    }
+    for (const p of Object.keys(wtStatuses)) if (!findWorktree(p)) delete wtStatuses[p];
+    send({ type: 'worktreeStatus', statuses: out });
+    return out;
+  })().finally(() => { wtStatusBusy = null; });
+  return wtStatusBusy;
+}
+const WT_STATUS_MS = 5 * 60e3;
+// The badge's click: an agent already in these worktrees (newest first), or a new one in the first, is asked to
+// commit, push and open a PR for each, so the worktrees can be removed. Returns { agentId, created }.
+function shipWorktrees(paths) {
+  const list = (paths || []).map(findWorktree).filter(Boolean);
+  if (!list.length) throw new Error('no such worktree');
+  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const note = (st, base) => !st ? 'not checked yet'
+    : st.level === 'dirty' ? n(st.dirty, 'uncommitted file') + (st.unpushed ? ', ' + n(st.unpushed, 'unpushed commit') : '')
+    : st.level === 'unpushed' ? n(st.unpushed, 'unpushed commit')
+    : st.level === 'open' ? (st.pr ? `PR #${st.pr} open` : `${n(st.ahead, 'commit')} not in ${base}, no PR`)
+    : st.level === 'merged' ? 'already in ' + base : 'status unknown';
+  const lines = list.map(w => `- ${path.basename(w.repo)}: ${w.path} (branch ${w.branch} -> ${w.base || 'dev'}): ${note(wtStatuses[w.path], w.base || 'dev')}`);
+  const prompt = `Get ${list.length > 1 ? 'these worktrees' : 'this worktree'} ready to close: all work committed, pushed and in a PR into its base branch.\n${lines.join('\n')}\n`
+    + 'Commit the uncommitted work (ask me first about anything that looks like it should not be kept), push, and open a PR for each branch that has none. Reply with the PR links.';
+  const pick = [...agents.values()].filter(a => !a.archived && list.some(w => holders.insideDir(a.cwd, w.path))).sort((a, b) => b.id - a.id)[0];
+  if (pick) {
+    chatDeliver(pick.id, prompt);
+    send({ type: 'focusFromNotification', id: pick.id });
+    return { agentId: pick.id, created: false };
+  }
+  return { agentId: createAgent(list[0].path, prompt), created: true };
 }
 let cleanupBusy = false;
 async function checkPendingCleanups() {
@@ -4934,6 +5246,8 @@ function armCleanupTimer() {
   if (cleanupTimer) return;
   setTimeout(checkPendingCleanups, 60e3); // after the boot rush
   cleanupTimer = setInterval(checkPendingCleanups, CLEANUP_CHECK_MS);
+  setTimeout(() => refreshWorktreeStatus(), 20e3);
+  setInterval(() => refreshWorktreeStatus(), WT_STATUS_MS);
 }
 // startPoint: branch from this commit instead of base (base stays the PR target). install false: the caller installs later.
 async function doCreateWorktree({ repo, branch, base, feature, startPoint, install = true }) {
@@ -4955,7 +5269,7 @@ async function doCreateWorktree({ repo, branch, base, feature, startPoint, insta
   const cfg = projectConfig(repo);
   const seeds = (cfg && cfg.seedFiles) ? cfg.seedFiles : wt.detectSeedFiles(repo);
   wt.copySeedFiles(repo, dest, seeds);
-  const entry = { path: dest, repo, branch, base, port: nextBasePort(repo), status: 'setup', feature: feature || null, autostart: true };
+  const entry = { path: dest, repo, branch, base, port: await nextBasePort(repo), status: 'setup', feature: feature || null, autostart: true };
   settings.worktrees = settings.worktrees || [];
   settings.worktrees.push(entry);
   saveState();
@@ -4989,7 +5303,7 @@ async function featureFromWorktree(dir, name) {
   }
   const base = (projectConfig(repo) || {}).defaultBase || 'dev';
   ensureProjectConfig(repo, base);
-  const entry = { path: dir, repo, branch: t.branch, base, port: nextBasePort(repo), status: 'setup', feature: name, autostart: true, adopted: true };
+  const entry = { path: dir, repo, branch: t.branch, base, port: await nextBasePort(repo), status: 'setup', feature: name, autostart: true, adopted: true };
   settings.worktrees = settings.worktrees || [];
   settings.worktrees.push(entry);
   saveState();
@@ -5371,24 +5685,18 @@ function handleIpc(msg) {
       break;
     }
     case 'removeWorktree': {
-      const entry = findWorktree(msg.path);
-      if (!entry) break;
-      stopDevServer(msg.path);
-      for (const [id, a] of agents) { if (holders.insideDir(a.cwd, msg.path)) closeAgent(id); } // also agents working in a subfolder
-      // Optimistic: drop from state + UI now so it feels instant; deleting node_modules
-      // (thousands of files) is slow, so run the actual git worktree removal in the background.
-      settings.worktrees = (settings.worktrees || []).filter(w => w.path !== msg.path);
-      saveState();
-      send({ type: 'settings', settings: publicSettings() });
-      if (entry.adopted) { send({ type: 'toast', text: `${path.basename(entry.path)} left the feature; folder kept` }); break; }
-      const d = msg.defer; // { pr, slug }: its branch has an open PR, so the folder and branch wait for the merge
-      if (d && Number(d.pr) > 0 && wtCleanup.prQueryArgs(d.slug, entry.branch)) {
-        settings.pendingCleanups = wtCleanup.addPending(settings.pendingCleanups, { repo: entry.repo, path: entry.path, branch: entry.branch, slug: d.slug, pr: Number(d.pr), at: Date.now() });
-        saveState();
-        send({ type: 'toast', text: `${entry.branch}: deleted when PR #${Number(d.pr)} merges` });
-        break;
-      }
-      deleteWorktreeFolder(entry, msg.deleteBranch);
+      removeWorktreeEntry(msg);
+      break;
+    }
+    case 'worktreeStatus': { // a menu or Remove dialog opened: fresh badges for these worktrees (all when no paths)
+      const paths = Array.isArray(msg.paths) ? msg.paths.filter(p => typeof p === 'string').slice(0, 50) : null;
+      refreshWorktreeStatus(paths).catch(() => {});
+      break;
+    }
+    case 'shipWorktrees': { // badge click: an agent commits, pushes and opens the PRs
+      const paths = (Array.isArray(msg.paths) ? msg.paths : []).filter(p => typeof p === 'string').slice(0, 50);
+      try { const r = shipWorktrees(paths); if (!r.created) send({ type: 'toast', text: 'Asked the agent to open the PR' }); }
+      catch (e) { send({ type: 'toast', text: e.message }); }
       break;
     }
     case 'worktreeRemovePlan': {
@@ -5492,11 +5800,30 @@ function handleIpc(msg) {
       send({ type: 'focused', id: msg.id });
       break;
     case 'previewToggle': if (preview) (msg.visible ? preview.show() : preview.hide()); break;
+    case 'claudeChatShow': { // the renderer's #conversation rectangle, or none: hide
+      const a = msg.id != null && agents.get(msg.id), b = msg.bounds;
+      if (a && (!a._cc || Date.now() - a._cc.at > 10000)) a._cc = { at: Date.now(), url: sessionUrlFor(a) }; // ponytail: re-read at most every 10 s (resize storms)
+      const url = settings.claudeChat && a && b && b.width > 0 && a._cc.url;
+      if (!claudeChat) break;
+      if (!url) { claudeChat.hide(); send({ type: 'claudeChat', id: msg.id, ok: false }); break; }
+      const z = mainWindow.webContents.getZoomFactor();
+      const acct = a.account || getAccountEmail();
+      claudeChat.show(msg.id, url, { x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) }, claudeWebPartition(acct));
+      const vw = claudeChat._views.get(msg.id);
+      if (vw) { const saved = /@/.test(acct || '') ? null : findAccount(loadAccounts(), acct); vw.view._email = saved ? saved.email || null : acct;
+        let creds = saved && saved.credentials; if (!saved) try { creds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')); } catch {}
+        vw.view._org = creds?.claudeAiOauth?.organizationUuid || ''; } // the Chrome login must be this organization's
+      send({ type: 'claudeChat', id: msg.id, ok: true, url });
+      break;
+    }
     case 'previewSetBounds': if (preview && msg.bounds) { const z = mainWindow.webContents.getZoomFactor(), b = msg.bounds; preview.setBounds({ x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); } break; // CSS px -> DIP (app zoom)
     case 'previewLoad': if (preview) preview.load(msg.url); break;
     case 'previewReload': if (preview) preview.reload(); break;
     case 'previewOcclude': if (preview) preview.occlude(!!msg.on); break;
-    case 'reclaimFocus': if (preview) preview.reclaimFocus(!!msg.typing); break;
+    case 'reclaimFocus':
+      if (msg.click) { if (mainWindow && !mainWindow.isDestroyed()) { flog('focus: a click in the window found the keyboard held elsewhere; handed back'); mainWindow.webContents.focus(); } } // see index.html
+      else if (preview) preview.reclaimFocus(!!msg.typing);
+      break;
     case 'previewSetDevice': if (preview) preview.setDevice(msg.device); break;
     case 'previewSendErrors': if (preview) preview.sendErrors(msg.id); break;
     case 'previewClearErrors': if (preview) preview.clearErrors(msg.id); break;
@@ -5699,7 +6026,6 @@ function handleIpc(msg) {
     case 'agentSteps': agentSteps(msg); break;
     case 'openFileAt': openFileAt(msg); break;
     case 'filePeek': filePeek(msg); break;
-    case 'gitDiff': gitDiff(msg); break;
     // The Chat view's Revert file (after the user confirmed): back to HEAD, staged and working copy; then a fresh diff.
     // The Chat view's "Undo this turn's edits" (after the user confirmed): every edit put back, or none (chat-core undoEdits).
     case 'undoTurn': {
@@ -5722,12 +6048,11 @@ function handleIpc(msg) {
       if (msg.untracked) {
         try { fs.unlinkSync(path.join(cwd, f)); send({ type: 'gitReverted', id: msg.id, cwd, file: f, content: before, after: null, deleted: true }); }
         catch (e) { send({ type: 'toast', text: `Couldn't delete ${f}: ${e.message}` }); }
-        gitDiff(msg); break;
+        break;
       }
       execFile('git', ['restore', '--source=HEAD', '--staged', '--worktree', '--', f], { cwd, timeout: 15000, windowsHide: true }, (err) => {
         if (err) send({ type: 'toast', text: `Couldn't revert ${f}: ${String(err.message).split('\n')[0].slice(0, 120)}` });
         else { let after = null; try { after = fs.readFileSync(path.join(cwd, f), 'utf8'); } catch {} send({ type: 'gitReverted', id: msg.id, cwd, file: f, content: before, after }); }
-        gitDiff(msg);
       });
       break;
     }
@@ -5740,7 +6065,6 @@ function handleIpc(msg) {
       let now = null; try { now = fs.readFileSync(p, 'utf8'); } catch {}
       if (now !== (msg.after ?? null)) { send({ type: 'toast', text: `Not undone: ${f} has changed since the revert` }); break; }
       try { fs.writeFileSync(p, msg.content, 'utf8'); } catch (e) { send({ type: 'toast', text: `Couldn't undo: ${e.message}` }); }
-      gitDiff(msg);
       break;
     }
     case 'bgTail': bgTail(msg); break;
@@ -6051,6 +6375,7 @@ function handleIpc(msg) {
     case 'installUpdate': quitBecause('install update asked from the window'); try { fs.writeFileSync(UPDATE_MARK, ''); } catch {} forceQuit = true; ptyHost.stopAndWait(5000).catch(() => {}).then(() => autoUpdater && autoUpdater.quitAndInstall()); break;
     case 'checkGitUpdate': checkGitUpdate(); break;
     case 'gitPull': doGitPull(); break;
+    case 'gitPush': doGitPush(); break;
     case 'approvePr': {
       const url = msg.url;
       if (typeof url !== 'string' || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.test(url)) break;
@@ -6214,7 +6539,7 @@ function handleIpc(msg) {
       send({ type: 'accountInfo', ...getCurrentAccountInfo() });
       break;
     }
-    case 'switchAccount': switchAccount(msg.label).catch(e => flog('switch failed:', e)); break;
+    case 'switchAccount': switchAccount(msg.label).catch(e => { flog('switch failed:', e); send({ type: 'toast', text: `Switch failed: ${e.message}` }); }); break;
     case 'addAccount': {
       // Auto-save current credentials before login flow
       const curData = loadAccounts();
@@ -6389,8 +6714,15 @@ function apiHost() {
     transcript: (id) => getFullTimeline(id),
     screen: (id) => termBufText(id).replace(TERM_ESC_RE, '').replace(/\r(?!\n)/g, '\n'),
     repoCheck: (repo) => repoCheck(repo),
+    shipWorktrees: (paths) => shipWorktrees(paths),
+    worktreeStatus: async (feature) => {
+      const list = (settings.worktrees || []).filter(w => !feature || w.feature === feature);
+      const st = await refreshWorktreeStatus(list.map(w => w.path));
+      return list.map(w => ({ path: w.path, repo: w.repo, branch: w.branch, base: w.base || 'dev', feature: w.feature || null, ...(st[w.path] || wtStatuses[w.path] || { level: 'unknown' }) }));
+    },
     agentToFeature: (id, name, dryRun) => { need(id); return (dryRun ? agentFeaturePlan(id).then(planSummary) : agentToFeature(id, name)).catch(e => { throw new ApiError(400, e.message); }); },
     featureFromWorktree: (p, name) => featureFromWorktree(p, name).catch(e => { throw new ApiError(400, e.message); }),
+    featureRemove: (x) => removeWorktreeEntry(x),
     prAutoMerge: ({ urls, on, always, merge }) => {
       if (typeof merge === 'boolean') { settings.prAutoNoMerge = !merge; saveState(); send({ type: 'settings', settings: publicSettings() }); pollPRs(); }
       if (typeof always === 'boolean') { settings.prAutoMergeAlways = always; saveState(); send({ type: 'settings', settings: publicSettings() }); }
@@ -6403,8 +6735,19 @@ function apiHost() {
     prList: (o) => prClaimsApi.list(o), prMerge: (pr) => prClaimsApi.merge(pr), prApprove: (pr) => prClaimsApi.approve(pr),
     releasePause: (on, until, note) => releases.agentApi.pause(on, until, note),
     prFix: (pr) => prClaimsApi.fix(pr), prHide: ({ pr, how, undo, hours }) => prClaimsApi.hide(pr, how, undo, hours),
-    accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null })) }; },
+    accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null, signedIn: x.label === d.activeLabel ? !!getApiKey() : !acctCore.needsSignIn(d, x) })) }; },
     agentAccount: (id, label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); handleIpc({ type: 'setAgentAccount', id, label }); return { account: agents.get(id).account || null }; },
+    accountToken: async (want) => {
+      const t = loadAccounts().accounts.find(x => x.label.toLowerCase() === want.toLowerCase() || (x.email || '').toLowerCase() === want.toLowerCase());
+      if (!t) throw new ApiError(404, `no saved login ${want}`);
+      const now = () => Date.now(), get = () => findAccount(loadAccounts(), t.label);
+      if (!acctCore.validToken(get()?.credentials?.claudeAiOauth, now()) && get()?.credentials?.claudeAiOauth?.refreshToken) await mintPinned(t.label).catch(() => {});
+      const o = get()?.credentials?.claudeAiOauth, full = acctCore.validToken(o, now());
+      if (full) return { label: t.label, token: full, expiresAt: o.expiresAt };
+      const a = get()?.agentToken, long = acctCore.validToken(a, now());
+      if (long) return { label: t.label, token: long, expiresAt: a.expiresAt || null };
+      throw new ApiError(409, `${t.label} needs a new sign-in in Overlord's account menu`);
+    },
     accountSwitch: async (label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); await switchAccount(label); return { main: loadAccounts().activeLabel }; },
     prWatch: () => { const c = settings.prSettings || {}; return { enabled: !!c.enabled, repos: [...(c.repos || [])], locked: releases.releaseRepos() }; },
     setPrWatch: ({ enabled, repos }) => savePrSettings({ ...(settings.prSettings || {}), enabled, repos }),
@@ -7386,6 +7729,7 @@ app.whenReady().then(() => {
       }
       if (a) a._resumeNudge = `Overlord switched the main login to ${t.label} as you asked. Continue the task.`;
       await switchAccount(t.label);
+      if (loadAccounts().activeLabel !== t.label) return `${t.label} has no working saved login: a browser sign-in opened for the user. The switch happens once they sign in.`;
       send({ type: 'toast', text: `${(a && a.agentName) || 'An agent'} switched the login to ${t.label}` });
       return `Switched the main login to ${t.label}. You restart on it when this turn ends and this chat resumes.`;
     },
@@ -7398,6 +7742,22 @@ app.whenReady().then(() => {
   _ptyHostReady.then(() => termPane.start()).catch((e) => flog(`Terminals pane failed to start: ${e.message}`));
   // A scratch instance (own state dir: tests, verification runs) stays killable; the guard is for the user's real one.
   if (!process.env.OVERLORD_STATE_DIR) _ptyHostReady.then(() => startKillGuard({ getChildPids: () => app.getAppMetrics().map(m => m.pid), log: flog }));
+  // Claude chat setting: claude.ai/code's own chat for the agent, over the chat pane (claude-chat.js). claude.ai takes only its
+  // own login cookie, so each Overlord account has a jar of its own (signed in once, email filled in). Sign-in popups stay in
+  // the app so the cookie lands there; other links go to the system browser.
+  claudeChat = createClaudeChat({
+    makeView: (partition) => { const ua = (app.userAgentFallback || '').replace(/\s+(Electron|overlord)\/\S+/gi, ''); const v = new WebContentsView({ webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      v.webContents.setUserAgent(ua);
+      v.webContents.setWindowOpenHandler(({ url }) => { if (/[?&]overlord-signin=/.test(url)) { shell.openExternal(url); return { action: 'deny' }; } // the "Sign in with Chrome" button: chrome-extension/ hands that login back
+      if (isAuthUrl(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, webPreferences: { partition } } }; if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+      v.webContents.on('did-finish-load', () => { if (!/\/login/.test(v.webContents.getURL())) return;
+        v.webContents.executeJavaScript(signInWithChromeJs(v._org, v._email)).catch(() => {});
+        const email = v._email; if (!email) return; // the account's address in the sign-in form
+        v.webContents.executeJavaScript(`(()=>{const i=document.querySelector('input[type=email],input[name=email]');if(!i||i.value)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(email)});i.dispatchEvent(new Event('input',{bubbles:true}));})()`).catch(() => {}); });
+      return v; },
+    attach: (v) => mainWindow.contentView.addChildView(v), detach: (v) => mainWindow.contentView.removeChildView(v),
+  });
+  startClaudeLoginServer();
   preview = createPreviewController({ window: mainWindow, registry: browserRegistry, send, writeToAgent: (id, text) => handleTermInput(id, text) });
   docs = createDocs({
     send, settings, saveState, log: flog, focusWindow: focusMainWindow,
@@ -7508,6 +7868,7 @@ app.whenReady().then(() => {
     // Source checkout: same idea, different mechanism — watch origin/master.
     setTimeout(() => { _lastUpdateCheck = Date.now(); checkGitUpdate(); }, 4000);
     _checkUpdates = checkGitUpdate;
+    setTimeout(checkGitLocal, 6000); setInterval(checkGitLocal, 20000); // the push button
   }
   if (_checkUpdates) setInterval(checkUpdatesNow, UPDATE_CHECK_MS);
 });

@@ -54,8 +54,10 @@ const EVENTS = [
   ['sleeping', 'agent.sleeping', 'CPU saving closed an idle agent\'s CLI (sleeping true), or it was resumed (false). Fields: agentId, sleeping.', (m) => ({ agentId: m.id, sleeping: !!m.on })],
   ['crashed', 'agent.crashed', 'An agent\'s CLI crashed. Fields: agentId.', (m) => ({ agentId: m.id })],
   ['sendFailed', 'agent.send_failed', 'A message for an agent could not be delivered. Fields: agentId, text.', (m) => ({ agentId: m.id, text: m.text })],
+  ['agentRunAs', 'agent.account', 'The Claude login an agent runs on changed: its CLI started, restarted on another login, or stopped. Fields: agentId, running, account (saved login label; null when not running or on an unsaved main login).', (m) => ({ agentId: m.id, running: !!m.runAs, account: (m.runAs && m.runAs.label) || null })],
   ['agentCwd', 'agent.moved', 'An agent moved to another folder (converted to a feature: it now works in the feature\'s worktree). Fields: agentId, cwd, feature.', (m) => ({ agentId: m.id, cwd: m.cwd, feature: m.feature || null })],
   ['featureRepoAdded', 'feature.repo_added', 'An agent in a feature edited a repo the feature did not have yet, so that repo got the feature\'s worktree and joined it. Fields: agentId, feature, repo, path, branch.', (m) => ({ agentId: m.id, feature: m.feature, repo: m.repo, path: m.path, branch: m.branch })],
+  ['worktreeStatus', 'worktree.status', 'Worktrees were checked for whether they are safe to delete (every 5 minutes, and when a menu or Remove dialog opens). Fields: statuses ({ path: { level, dirty, unpushed, ahead, pr } }). level: dirty (uncommitted files: removing loses them) | unpushed (commits on no remote: removing loses them) | open (pushed, not in base yet; pr when one is open) | merged (all of it is in origin/<base>, squash and rebase merges included: safe to remove) | unknown.', (m) => ({ statuses: m.statuses || {} })],
   ['releasePause', 'release.paused', 'Prod releases were paused (pause set) or resumed (pause null), by you or a teammate. Fields: pause ({ by, at, until, note } or null).', (m) => ({ pause: m.pause || null })],
   ['chatMsg', 'chat.message', 'A peer-chat message was sent or received. Fields: conversation ({type: peer | group, id}), group, message.', (m) => ({ conversation: m.key, group: m.groupName, message: m.msg })],
 ];
@@ -102,7 +104,10 @@ const TOOLS = [
   ['webhook_add', 'Register a URL on this machine (http://127.0.0.1 or localhost) that gets each event POSTed as JSON, signed with X-Overlord-Signature: sha256=HMAC(secret, body). Returns the secret once.', obj({ url: S('http://127.0.0.1:<port>/<path>'), types: { type: 'array', items: { type: 'string' }, description: 'Event types or prefixes. Default all.' } }, ['url'])],
   ['agent_to_feature', 'Convert a plain agent into a feature: every repo it edited gets a worktree on a new branch named after the feature, branched at that checkout\'s HEAD (so its commits come along); its uncommitted files move there out of the checkout (files another agent also edited are copied and stay); the agent resumes in its worktree with its conversation. All or nothing. Only when the agent is idle. dryRun returns what would move.', obj({ ...AGENT, name: S('Feature name (also the branch name, made git-safe).'), dryRun: { type: 'boolean', description: 'Only report what would move: { cwd, repos: [{ repo, path, branch, files, shared }] }.' } }, ['agentId'])],
   ['feature_from_worktree', 'Turn an existing git worktree (any folder, made outside Overlord too) into a feature as-is: same folder, branch and files; it gets a port, installs deps and starts its dev server. Removing it later unregisters it and keeps the folder. Returns the worktree entry.', obj({ path: S('Absolute path of the worktree folder.'), name: S('Feature name.') }, ['path', 'name'])],
+  ['feature_remove', 'Remove a feature worktree as its Remove button does: its dev server and agents stop, it leaves the sidebar, and its folder (and branch, with deleteBranch) is deleted in the background, or once the PR in defer merges. deleteFolder also deletes a worktree that came from feature_from_worktree.', obj({ path: S('Absolute path of the worktree folder.'), deleteBranch: { type: 'boolean', description: 'Also delete its branch.' }, deleteFolder: { type: 'boolean', description: 'Delete the folder even when the worktree was made outside Overlord.' }, defer: { type: 'object', description: '{ pr: number, slug: "owner/repo" }: wait for this PR to merge before deleting.' } }, ['path'])],
   ['repo_check', 'Whether this machine can set up a repo: the Node major it needs (from .nvmrc, .node-version, engines.node or a locked package) against the installed one. node.ok false means its worktree install will likely fail.', obj({ repo: S('Absolute path of the repo (its main checkout).') }, ['repo'])],
+  ['worktree_status', 'Whether each worktree is safe to delete: checks them now (fetches origin/<base> at most every 5 minutes). Returns [{ path, repo, branch, base, feature, level, dirty, unpushed, ahead, pr }]. level: dirty (uncommitted files: removing loses them) | unpushed (commits on no remote: removing loses them) | open (pushed, not in base yet; pr when one is open) | merged (all of it is in origin/<base>, squash and rebase merges included: safe to remove) | unknown.', obj({ feature: S('Only this feature\'s worktrees. Default all.') })],
+  ['worktree_ship', 'Get worktrees ready to remove: an agent already working in one of them (the newest), or a new agent in the first, is asked to commit, push and open a PR into its base for each. Same as clicking a worktree\'s status badge. Returns { agentId, created }.', obj({ paths: { type: 'array', items: { type: 'string' }, description: 'Worktree paths.' }, feature: S('Instead of paths: every worktree of this feature not yet merged.') })],
   ['pr_repos_list', 'The PR watchlist: GitHub repos whose open PRs the PRs panel shows. enabled: PR notifications on. locked: release repos the whole team watches; they can\'t be removed.', obj({})],
   ['pr_repos_add', 'Watch more repos for PRs (owner/name), as ticking them in the PR settings. Turns PR notifications on. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
   ['pr_repos_remove', 'Stop watching repos for PRs. A release repo (locked) is refused. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
@@ -110,6 +115,7 @@ const TOOLS = [
   ['account_list', 'The Claude logins saved in Overlord (label, email) and which one is the main login every unpinned agent runs on.', obj({})],
   ['account_switch', 'Switch the main Claude login to a saved one, as the account menu does. Each agent on the main login restarts on it at its next idle moment, resuming its chat.', obj({ label: S('Saved login label (account_list).') }, ['label'])],
   ['agent_account', 'Run one agent on a saved Claude login, as its "Run as" menu does; the main login and other agents stay. The main login label unpins it. It restarts on it at once, resuming its chat.', obj({ ...AGENT, label: S('Saved login label (account_list).') }, ['agentId', 'label'])],
+  ['account_token', 'A fresh Claude token of a saved login (label or email), for a local app running claude as that login. Fields: label, token, expiresAt.', obj({ label: S('Saved login label or email (account_list).') }, ['label'])],
   ['pr_list', 'Open PRs in the watched repos, as the PRs panel lists them (drafts and others\' approved PRs too): checks, mergeable state, review decision, auto-merge phase, hidden state and the agent holding it.', obj({ mine: { type: 'boolean', description: 'Only your PRs.' } })],
   ['pr_merge', 'Merge a PR now, as the row\'s Merge button. The release gate (prod PRs need two signatures) still applies.', obj({ pr: S('PR url or owner/repo#number.') }, ['pr'])],
   ['pr_approve', 'Approve a PR as you on GitHub, as the row\'s Approve button.', obj({ pr: S('PR url or owner/repo#number.') }, ['pr'])],
@@ -297,6 +303,14 @@ function createApi(host) {
     },
     agent_to_feature: (x) => { const id = Number(x.agentId); if (!x.dryRun && !x.name) throw new ApiError(400, 'name is required'); return host.agentToFeature(id, x.name ? String(x.name) : '', !!x.dryRun); },
     feature_from_worktree: (x) => { if (!x.path || !x.name) throw new ApiError(400, 'path and name are required'); return host.featureFromWorktree(String(x.path), String(x.name)); },
+    feature_remove: (x) => { if (!x.path) throw new ApiError(400, 'path is required'); return host.featureRemove({ path: String(x.path), deleteBranch: !!x.deleteBranch, deleteFolder: !!x.deleteFolder, defer: x.defer && { pr: Number(x.defer.pr), slug: String(x.defer.slug || '') } }); },
+    worktree_ship: async (x) => {
+      let paths = Array.isArray(x.paths) ? x.paths.map(String) : [];
+      if (!paths.length && x.feature) paths = (await host.worktreeStatus(String(x.feature))).filter(w => w.level !== 'merged').map(w => w.path);
+      if (!paths.length) throw new ApiError(400, x.feature ? 'nothing to ship: every worktree is merged' : 'paths or feature is required');
+      try { return host.shipWorktrees(paths); } catch (e) { throw new ApiError(404, e.message); }
+    },
+    worktree_status: (x) => host.worktreeStatus(x.feature ? String(x.feature) : null),
     repo_check: (x) => { if (!x.repo) throw new ApiError(400, 'repo is required'); return host.repoCheck(String(x.repo)); },
     pr_repos_list: () => host.prWatch(),
     pr_repos_add: (x) => {
@@ -324,6 +338,7 @@ function createApi(host) {
     },
     account_list: () => host.accountList(),
     account_switch: (x) => host.accountSwitch(x.label),
+    account_token: (x) => host.accountToken(x.label),
     agent_account: (x) => { needAgent(x.agentId); return host.agentAccount(x.agentId, x.label); },
     pr_list: (x) => host.prList({ mine: x.mine === true }),
     pr_merge: (x) => prDone(host.prMerge(x.pr)),

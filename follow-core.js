@@ -3,6 +3,7 @@
 // every way Claude Code can move a session to another file ends with the next prompt
 // being written to the real one. Self-check: follow-core.test.js
 
+const fs = require('fs'), path = require('path');
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 // Submitted line → match key, or null for things that aren't prompts (slash commands, blips).
@@ -33,4 +34,16 @@ function linesHavePrompt(lines, key, since) {
   return false;
 }
 
-module.exports = { promptKey, recordHasPrompt, linesHavePrompt };
+// Where a session's transcript is now. EnterWorktree / ExitWorktree make the CLI move it, under the same name, to the
+// new folder's project dir. `file` itself when it is there, else the newest one of that name, else null.
+function findSessionFile(projectsDir, file) {
+  if (fs.existsSync(file)) return file;
+  let best = null, at = -1, dirs = []; try { dirs = fs.readdirSync(projectsDir); } catch {}
+  for (const d of dirs) {
+    const f = path.join(projectsDir, d, path.basename(file));
+    try { const m = fs.statSync(f).mtimeMs; if (m > at) { at = m; best = f; } } catch {}
+  }
+  return best;
+}
+
+module.exports = { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile };
