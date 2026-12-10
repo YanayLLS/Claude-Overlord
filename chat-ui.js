@@ -1004,7 +1004,7 @@
     // Both dock above the reply box (paint puts dockHtml in #chat-bg), out of the scrolling thread.
     const since = (e) => e.ts ? escH(dur(now - Date.parse(e.ts))) : '';
     // Monitor watches until their final task-notification (one with a <status>).
-    const mons = evs.filter((e, k) => k > cut && e.type === 'tool' && doneBy.get(e.toolId) && doneBy.get(e.toolId).monId && !ended.has(doneBy.get(e.toolId).monId));
+    const mons = evs.filter((e, k) => k > cut && e.type === 'tool' && doneBy.get(e.toolId) && doneBy.get(e.toolId).monId && !ended.has(doneBy.get(e.toolId).monId) && !(now > doneBy.get(e.toolId).monUntil));
     dockCount = { agents: bg.length, shells: shells.length + ownShellAgents(evs, cut), monitors: mons.length }; // an agent waiting on its own shell: the CLI counts that shell
     dockHtml = shells.map(e => { const d = doneBy.get(e.toolId), a2 = e.args || {}, name = a2.description || a2.command || 'Background shell';
       return `<button type="button" role="menuitem" class="bga bgsh" data-bgout="${escH(d.bgOut)}" data-bgname="${escH(name)}" data-cmd="${escH(a2.command || '')}">${ICON.cmd}<span class="bga-n">${escH(name)}</span><span class="bga-t" data-live="s${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('')

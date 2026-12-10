@@ -206,9 +206,10 @@ function liveReply(lines) {
 // above the prompt box (/btw's answer, a skill's or command's own UI) with the same kind of footer: the chat has no
 // card for those, so it shows the terminal rather than hide them (and nothing is typed into them).
 function screenDialog(rows, panels = true) { // panels false: only a full-screen one (a menu's reader: a list in an inline panel isn't a menu)
-  const full = dialogFooter(rows.filter(r => r.trim()).slice(-3).join('\n'));
+  const tail = rows.filter(r => r.trim()).slice(-3), full = dialogFooter(tail.join('\n')) || tail.some(r => PRESS_ENTER.test(r)); // /login's last panel has no Esc
   return panels ? full || screenPanel(rows) : full && !screenPanel(rows);
 }
+const PRESS_ENTER = /\bPress Enter to continue\b[.…]?\s*$/i;
 // A footer the terminal wrapped ("… · Esc" / "to close": the hidden terminal is narrow) still reads as one line.
 const dialogFooter = (t) => { t = t.replace(/\s+/g, ' '); return /\besc to (cancel|exit|go back|close|dismiss)\b/i.test(t) && !/esc to interrupt/i.test(t); };
 // The panel kind (the chat opens the terminal beside it, in the split): one drawn just above the prompt box, or /btw's
@@ -462,9 +463,14 @@ function screenPermRows(rows) {
 function screenChoice(rows) {
   rows = rows || [];
   const foot = rows.findLastIndex(r => /\b(Enter to (confirm|select|continue)|Esc to (cancel|go back|exit))\b/i.test(r));
-  if (foot < 0 || rows.slice(foot + 1).some(r => r.trim())) return null;
+  // under the footer only rules may follow (/login's panel closes with one, the session's name on it)
+  if (foot < 0 || rows.slice(foot + 1).some(r => r.trim() && !/^\s*[─━]{10,}/.test(r))) return null;
   const top = rows.findLastIndex((r, i) => i < foot && /^\s*[─━]{10,}\s*$/.test(r));
   const body = rows.slice(top + 1, foot);
+  if (PRESS_ENTER.test(rows[foot])) { // "Login successful. Press Enter to continue": the words before it, one button
+    const text = [...body, rows[foot].replace(PRESS_ENTER, '')].map(r => r.trim().replace(/^[√✓✔]\s*/, '').replace(/\.$/, '')).filter(Boolean);
+    return text.length ? { title: text[0], lines: text.slice(1), options: ['Continue'], focus: 0 } : null;
+  }
   if (body.some(r => /^\s*[❯›>]?\s*\d+\.\s/.test(r))) return null;
   const f = body.findIndex(r => /^\s*[❯>]\s+\S/.test(r)), col = f < 0 ? -1 : body[f].search(/[❯>]/) + 2; // /mcp's pointer is ">"
   let a = f, b = f; const opt = (r) => r.trim() && r.search(/\S/) === col;

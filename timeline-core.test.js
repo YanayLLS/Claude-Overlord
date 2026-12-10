@@ -235,6 +235,8 @@ test('a resume that dies on start writes bookkeeping only, which is not the CLI 
 test('a Monitor launch result carries its task id', () => {
   const [d] = parse({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'Monitor started (task bc146hn80, expires in 30m unless the source ends first). You will be notified on each event.' }] } });
   assert.strictEqual(d.monId, 'bc146hn80');
+  const [e] = parse({ type: 'user', timestamp: '2026-12-09T08:00:00Z', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'Monitor started (task b1, expires in 15m unless the source ends first)' }] } });
+  assert.strictEqual(e.monUntil, Date.parse('2026-12-09T08:16:00Z'));
 });
 
 test('a live spinner with "thought for 1s" in its parens is not a finished turn', () => {

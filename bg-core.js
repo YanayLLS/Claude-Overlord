@@ -23,7 +23,9 @@ function applyBgRecord(tasks, r) {
     const launch = (id) => { tasks.shells?.delete(id); if (!tasks.endedEarly?.delete(id)) tasks.add(id); };
     if (tur.backgroundTaskId) { launch(tur.backgroundTaskId); if (tasks.has(tur.backgroundTaskId)) (tasks.shells ||= new Set()).add(tur.backgroundTaskId); }
     // Monitor: { taskId, timeoutMs } — a watch that outlives the turn, like a shell (the CLI: "done · 1 monitor still running")
-    if (tur.taskId && tur.timeoutMs != null && !tur.status) { launch(tur.taskId); if (tasks.has(tur.taskId)) (tasks.shells ||= new Set()).add(tur.taskId); }
+    if (tur.taskId && tur.timeoutMs != null && !tur.status) { launch(tur.taskId); if (tasks.has(tur.taskId)) (tasks.shells ||= new Set()).add(tur.taskId);
+      // Its final notice can be lost: past its own timeout (a minute's slack) a watch is over.
+      const end = Date.parse(r.timestamp) + tur.timeoutMs + 60000; if (!tur.persistent && end) (tasks.until ||= new Map()).set(tur.taskId, end); }
     // async Agent → agentId; a background Workflow run → taskId
     if (tur.status === 'async_launched' && (tur.agentId || tur.taskId)) launch(tur.agentId || tur.taskId);
     if (tur.resumedAgentId) { tasks.add(tur.resumedAgentId); tasks.shells?.delete(tur.resumedAgentId); } // SendMessage woke a finished agent
@@ -79,8 +81,9 @@ function applyBgRecord(tasks, r) {
 // Background work that keeps the agent "working": agents, workflows, teammates. A background shell
 // (often a dev server that never ends) doesn't — the CLI shows the turn "done · 1 shell still running".
 // Unless the last reply says it is still at work on them ("I AM WORKING", e.g. a test run it waits on): then shells count too.
-function busyBgCount(tasks, lastText) {
+function busyBgCount(tasks, lastText, now = Date.now()) {
   if (!tasks) return 0;
+  for (const [id, end] of tasks.until || []) if (now > end) { tasks.delete(id); tasks.until.delete(id); }
   if (!require('./watch-core').turnIsDone(lastText)) return tasks.size;
   let n = 0;
   for (const id of tasks) if (!tasks.shells?.has(id)) n++;

@@ -292,6 +292,15 @@ test('screenChoice: the CLI\'s unnumbered dialogs (folder trust, /login) as a ti
   assert.strictEqual(screenChoice(['some reply', '─'.repeat(60), '❯ ', '─'.repeat(60), '  ? for shortcuts']), null); // the idle prompt box
 });
 
+// 2026-12-10: /login's "Press Enter to continue" panel had no card (a rule sits under it), so the chat looked stuck.
+test('screenChoice / screenDialog: /login\'s success panel gets a Continue button', () => {
+  const { screenChoice, screenDialog } = require('./chat-core');
+  const done = ['> /login', '', '─'.repeat(80), '  Login', '', '  Logged in as me@x.com', '  √ Login successful. Press Enter to continue', '─'.repeat(50) + ' My agent ─'];
+  assert.deepStrictEqual(screenChoice(done), { title: 'Login', lines: ['Logged in as me@x.com', 'Login successful'], options: ['Continue'], focus: 0 });
+  assert.strictEqual(screenDialog(done, false), true);
+  assert.strictEqual(screenDialog(['● Press Enter to continue', '─'.repeat(60), '❯ ', '─'.repeat(60), '  ? for shortcuts'], false), false);
+});
+
 // 2026-11-17: /mcp (">" pointer, rows grouped under headings) read as a /login card: no options, its help link an "Open link" button.
 test('screenChoice: /mcp\'s server list, its ">" pointer and its sections', () => {
   const { screenChoice } = require('./chat-core');

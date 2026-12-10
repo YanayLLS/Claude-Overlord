@@ -128,6 +128,8 @@ function parseLineForTimeline(line, fmtTool, isSystemMessage) {
               if (bg) { ev.bgId = bg[1]; ev.bgOut = bg[2]; }
               const mon = /^Monitor started \(task (\w+)/.exec(out); // a Monitor watch: runs until its task-notification with a <status>
               if (mon) ev.monId = mon[1];
+              const exp = mon && /expires in (\d+)([smh])\b/.exec(out); // over by then, even if that notice is lost
+              if (exp && ts) ev.monUntil = Date.parse(ts) + exp[1] * { s: 1e3, m: 6e4, h: 36e5 }[exp[2]] + 6e4;
               const art = /https:\/\/claude\.ai\/[\w/.-]*artifact\/[\w-]+/.exec(out); // a published Artifact's page
               if (art && !b.is_error) ev.artifactUrl = art[0]; // a refused publish names the artifact it could not update
               const ag = /agentId: (\w+)/.exec(out); // an Agent call's subagent, for its steps

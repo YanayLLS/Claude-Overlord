@@ -152,6 +152,17 @@ test('a Monitor counts like a shell: working under I AM WORKING, until its final
   assert.strictEqual(t.size, 0);
 });
 
+// 2026-12-10: five watches from the day before, their end notices lost, still showed as "5 monitors".
+test('a Monitor past its own timeout is over, even with no final notice', () => {
+  const { busyBgCount } = require('./bg-core');
+  const t = new Set(), at = Date.parse('2026-12-09T08:00:00Z');
+  applyBgRecord(t, { type: 'user', timestamp: '2026-12-09T08:00:00Z', toolUseResult: { taskId: 'm1', timeoutMs: 600000, persistent: false } });
+  applyBgRecord(t, { type: 'user', timestamp: '2026-12-09T08:00:00Z', toolUseResult: { taskId: 'm2', timeoutMs: 600000, persistent: true } });
+  assert.strictEqual(busyBgCount(t, 'I AM WORKING', at + 300000), 2);
+  assert.strictEqual(busyBgCount(t, 'I AM WORKING', at + 900000), 1);
+  assert.deepStrictEqual([...t], ['m2']);
+});
+
 test('agent that stopped waiting on its own shells counts like a shell once the turn is done', () => {
   const { busyBgCount } = require('./bg-core');
   const t = new Set();
