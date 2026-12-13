@@ -88,7 +88,8 @@ function buildEnvelope({ toAgent, fromAgent, fromPeer, fromUser, text, hop }) {
   };
 }
 
-function validateEnvelope(m) {
+// chainLimit false: the user turned the "Agent message limit" setting off.
+function validateEnvelope(m, { chainLimit = true } = {}) {
   if (!m || typeof m !== 'object') return { ok: false, error: 'not an object' };
   if (typeof m.id !== 'string' || !m.id || m.id.length > 64) return { ok: false, error: 'bad id' };
   if (!AGENT_NAME_RE.test(m.toAgent || '')) return { ok: false, error: 'bad toAgent' };
@@ -98,7 +99,7 @@ function validateEnvelope(m) {
   if (m.text.length > MAX_TEXT_LEN) return { ok: false, error: 'text too long' };
   const hop = Number(m.hop);
   if (!Number.isInteger(hop) || hop < 0) return { ok: false, error: 'bad hop' };
-  if (hop >= MAX_HOP) return { ok: false, error: 'hop limit reached' };
+  if (chainLimit && hop >= MAX_HOP) return { ok: false, error: 'hop limit reached' };
   return { ok: true };
 }
 

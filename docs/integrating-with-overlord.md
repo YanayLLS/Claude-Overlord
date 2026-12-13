@@ -135,3 +135,4 @@ Filter with exact types or prefixes ending in `.`, for example `agent.status,cha
   - `peerChat: false` means the chat tools have no one to talk to.
   - `bypassPermissions: true` means agents rarely stop for permissions.
   - `cpuSaving: true` means idle agents get their CLI closed (`sleeping`) and the first message to one takes a few seconds longer.
+  - `agentChainLimit: false` means the user turned off the stop on long agent-to-agent message chains.

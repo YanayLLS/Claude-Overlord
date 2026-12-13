@@ -6364,7 +6364,7 @@ function handleIpc(msg) {
       let user = ''; try { user = os.userInfo().username; } catch {}
       const a = agents.get(msg.fromId);
       const env = pc.buildEnvelope({ toAgent: msg.toAgent, fromAgent: (a && a.agentName) || '', fromPeer: myPeerName(), fromUser: user, text: msg.text, hop: 0 });
-      const v = pc.validateEnvelope(env);
+      const v = checkEnvelope(env);
       if (!v.ok) { send({ type: 'toast', text: '✕ ' + v.error }); break; }
       sendPeerEnvelope(conn, env, conn.name);
       break;
@@ -6714,7 +6714,7 @@ function apiHost() {
     info: () => ({ version: app.getVersion(), agents: [...agents.values()].filter(a => !a.archived).length, peersEnabled: !!settings.peersEnabled, peersOnline: connectedPeerNames().length }),
     // Switches that change what an integration will see. bypassPermissions: agents start with
     // --dangerously-skip-permissions, so permission prompts (agent.pending kind permission) are rare.
-    features: () => ({ peerChat: !!settings.peersEnabled, bypassPermissions: !!settings.bypassPermissions, remoteControl: settings.remoteControl !== false, cpuSaving: !!settings.cpuSaving }),
+    features: () => ({ peerChat: !!settings.peersEnabled, bypassPermissions: !!settings.bypassPermissions, remoteControl: settings.remoteControl !== false, cpuSaving: !!settings.cpuSaving, agentChainLimit: settings.agentChainLimit !== false }),
     getAgentRaw: (id) => agents.get(id) || null,
     listAgents: (withArchived) => [...agents.values()].filter(a => withArchived || !a.archived).map(a => apiAgent(a, false)),
     getAgent: (id) => (agents.has(id) ? apiAgent(agents.get(id), true) : null),
@@ -6883,7 +6883,8 @@ const seenPeerMsgOrder = [];
 const PEER_BACKOFF_MIN = 5000, PEER_BACKOFF_MAX = 60000;
 const PEER_PING_MS = 25000, PEER_IDLE_MS = 90000, PEER_ACK_TIMEOUT_MS = 10000;
 
-function myPeerName() { return pc.sanitizePeerName(settings.peerName) || pc.sanitizePeerName(os.hostname()) || 'overlord'; }
+function checkEnvelope(env) { return pc.validateEnvelope(env, { chainLimit: settings.agentChainLimit !== false }); }
+function myPeerName() {return pc.sanitizePeerName(settings.peerName) || pc.sanitizePeerName(os.hostname()) || 'overlord'; }
 function connectedPeerNames() { const out = []; for (const c of peerConns) if (c.helloDone && c.name) out.push(c.name); return out; }
 // Valid @Agent@<target> names: connected peers, plus 'me' / own peer name for
 // delivering to another LOCAL agent. A real connected peer always wins the
@@ -7019,7 +7020,7 @@ function handlePeerMsg(conn, msg) {
   if (handlePeerChatMsg(conn, msg)) return;
   if (msg.type === 'peerAgents') { conn.agents = sanitizeRoster(msg.agents); conn.peerNames = sanitizePeerNameList(msg.peers); sendPeersState(); return; }
   if (msg.type === 'peerMessage') {
-    const v = pc.validateEnvelope(msg);
+    const v = checkEnvelope(msg);
     if (!v.ok) { wsSendPeer(conn, { type: 'peerAck', id: (msg && typeof msg.id === 'string') ? msg.id.slice(0, 64) : '', status: 'rejected', error: v.error }); return; }
     if (seenPeerMsgIds.has(msg.id)) return; // duplicate over a second link
     seenPeerMsgIds.add(msg.id); seenPeerMsgOrder.push(msg.id);
@@ -7174,7 +7175,7 @@ function scanPeerReply(id, a, text) {
   a.peerReplyTo = null;
   let user = ''; try { user = os.userInfo().username; } catch {}
   const env = pc.buildEnvelope({ toAgent: replyTo.agent, fromAgent: a.agentName || '', fromPeer: myPeerName(), fromUser: user, text: m[1].trim(), hop: replyTo.hop });
-  const v = pc.validateEnvelope(env);
+  const v = checkEnvelope(env);
   if (!v.ok) {
     flog(`agent peer-reply blocked (${v.error})`);
     send({ type: 'toast', text: v.error === 'hop limit reached' ? '✕ Reply chain hit its limit — a human has to continue it' : `✕ Agent reply blocked: ${v.error}` });
@@ -7209,7 +7210,7 @@ function scanPeerSend(id, a, text) {
   if (a.peerAutoSends > 3) { flog(`agent ${id} PEER-SEND rate-capped this turn`); return; }
   let user = ''; try { user = os.userInfo().username; } catch {}
   const env = pc.buildEnvelope({ toAgent: p.agentName, fromAgent: a.agentName || '', fromPeer: myPeerName(), fromUser: user, text: p.text, hop: a.peerHopBase || 0 });
-  const v = pc.validateEnvelope(env);
+  const v = checkEnvelope(env);
   if (!v.ok) {
     send({ type: 'toast', text: v.error === 'hop limit reached' ? '✕ Agent message chain hit its limit — a human has to continue it' : `✕ Agent message blocked: ${v.error}` });
     return;
@@ -7712,7 +7713,7 @@ app.whenReady().then(() => {
       if (to === fromId) throw new Error(`${name} is you.`);
       let user = ''; try { user = os.userInfo().username; } catch {}
       const env = pc.buildEnvelope({ toAgent: agents.get(to).agentName, fromAgent: (from && from.agentName) || '', fromPeer: myPeerName(), fromUser: user, text, hop: (from && from.peerHopBase) || 0 });
-      const v = pc.validateEnvelope(env);
+      const v = checkEnvelope(env);
       if (!v.ok) throw new Error(v.error === 'hop limit reached' ? 'Agent message chain hit its limit: a person has to continue it.' : `Not sent: ${v.error}`);
       env.local = true; // its PEER-REPLY comes straight back too, peers on or off (scanPeerReply)
       const asleep = !!agents.get(to).sleeping;

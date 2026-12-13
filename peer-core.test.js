@@ -78,6 +78,8 @@ assert.ok(!pc.validateEnvelope({ ...env, fromPeer: '' }).ok);
 assert.ok(!pc.validateEnvelope({ ...env, text: '   ' }).ok);
 assert.ok(!pc.validateEnvelope({ ...env, text: 'x'.repeat(pc.MAX_TEXT_LEN + 1) }).ok);
 assert.ok(!pc.validateEnvelope({ ...env, hop: pc.MAX_HOP }).ok); // at the cap → refused
+assert.ok(pc.validateEnvelope({ ...env, hop: pc.MAX_HOP }, { chainLimit: false }).ok); // the setting off → no cap
+assert.ok(!pc.validateEnvelope({ ...env, hop: -1 }, { chainLimit: false }).ok); // the other checks stay
 assert.ok(!pc.validateEnvelope({ ...env, hop: -1 }).ok);
 assert.ok(!pc.validateEnvelope({ ...env, hop: 1.5 }).ok);
 assert.ok(!pc.validateEnvelope({ ...env, id: '' }).ok);
