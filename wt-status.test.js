@@ -13,6 +13,13 @@ test('countDirty skips lockfiles the install rewrote', () => {
   assert.strictEqual(countDirty(' M my-package-lock.json.bak'), 1);
 });
 
+test('countDirty skips modified files that only changed line endings', () => {
+  const real = new Set(['src/a.js']);
+  assert.strictEqual(countDirty(' M eol.txt', real), 0);
+  assert.strictEqual(countDirty(' M eol.txt\n M src/a.js\n?? new.txt', real), 2);
+  assert.strictEqual(countDirty(' M eol.txt', null), 1); // diff failed → count it
+});
+
 test('verdict: worst cost wins', () => {
   assert.strictEqual(verdict(null).level, 'unknown');
   assert.strictEqual(verdict({ dirty: 2, unpushed: 1, ahead: 3 }).level, 'dirty');
