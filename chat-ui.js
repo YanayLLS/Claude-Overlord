@@ -2217,6 +2217,7 @@
       + `<div class="ap-b">${a.prompt ? `<details class="ap-task"><summary>Task</summary><div class="md sub">${md(a.prompt, '')}</div></details>` : ''}<div class="agent-steps"><div class="as-h">Loading…</div></div>${out ? `<div class="ap-res"><div class="as-h">Result</div><div class="md sub">${md(out, '')}</div></div>` : ''}</div>`;
     d.querySelector('.sh-x').onclick = closeShell;
     d.addEventListener('click', (e) => { const r = e.target.closest('[data-agent-tid]'); if (r) e.stopPropagation(); }); // a nested agent's row stays put
+    d.addEventListener('click', (e) => { const im = e.target.closest('.imgs img'); if (im) { e.preventDefault(); e.stopPropagation(); lightbox(im.src, d); } }); // a step's picture opens full size, as in the chat
     document.getElementById('term').appendChild(d);
     const pull = () => api.send({ type: 'agentSteps', id: selectedId, toolId: tid, agentId: done && done.agentId });
     pull(); if (running) shellTimer = setInterval(pull, 2000); d.focus();
@@ -2224,7 +2225,7 @@
   // Any panel (shell output, an agent, a pasted text) closes on a click outside it, like a popover.
   document.addEventListener('mousedown', (e) => {
     const p = document.getElementById('chat-shell'); if (!p || p.contains(e.target)) return;
-    if (e.target.closest('#chat-bg, #chat-hover, [data-agent-tid], [data-jump], [data-bgout], [data-pn]')) return; // what opens one swaps it instead
+    if (e.target.closest('.chat-lightbox, #chat-bg, #chat-hover, [data-agent-tid], [data-jump], [data-bgout], [data-pn]')) return; // what opens one swaps it instead
     closeShell();
   });
   document.getElementById('conversation').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-login-code]')) { e.preventDefault(); e.stopPropagation(); e.target.parentElement.querySelector('[data-login-send]:not(:disabled)')?.click(); } });
