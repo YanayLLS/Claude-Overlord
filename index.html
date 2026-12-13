@@ -5197,7 +5197,7 @@ function handleAgentMsg(msg) {
     case 'searchResults': renderSearchResults(msg.results, msg.query); break;
     case 'timelineEvent': handleTimelineEvent(msg); break;
     case 'usage': handleUsage(msg.usage); renderUsageModal(); break;
-    case 'usageCost': usageCost = msg.cost; usageShares = msg.shares || {}; scheduleRender(); renderUsageModal(); break;
+    case 'usageCost': usageCost = msg.cost; usageTok = msg.tokens || {}; usageShares = msg.shares || {}; scheduleRender(); renderUsageModal(); break;
     case 'usageHistory': if ((msg.label || '') === (usageView || '')) handleUsageHistory(msg.points, msg.since); break;
     case 'usageStamped': if (usageModalKey) getUsageHist(0); break;
     case 'accountInfo': handleAccountInfo(msg); break;
@@ -5474,6 +5474,7 @@ api.send({ type: 'getAccountInfo' });
 let currentUsage = null;
 let usageShares = {}; // meter key -> { agentId: % of that meter it took, '': outside Overlord } for the active login (main, usage-core.js agentShares)
 let usageCost = {}; // meter key -> $ this window would cost at API list prices (main, api-cost.js)
+let usageTok = {}; // meter key -> tokens behind that $, cache reads included
 function handleUsage(usage) {
   currentUsage = usage;
   if (!usage) usageShares = {}; // login switched: the old login's split says nothing about the new one
@@ -5508,7 +5509,8 @@ function usagePanelHTML(key, W, H, win) {
     : `<span><i class="ut-key-pace"></i>On pace: ${Math.round(expected)}% by now</span>${m.reset ? `<span>Resets ${escapeHtml(usageWhen(m.reset, long))}</span>` : ''}`;
   const usd = past ? win.usd : usageView ? null : usageCost[key]; // usageCost is the active login's
   const money = v => '$' + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const costRow = usd == null ? '' : `<div class="ut-foot" title="Tokens in every Claude Code transcript on this machine this window, priced at pay-per-token API rates per model"><span>At API prices</span><span class="ut-cost">${money(usd)}</span></div>`;
+  const tok = past ? win.tok : usageTok[key];
+  const costRow = usd == null ? '' : `<div class="ut-foot" title="Tokens in every Claude Code transcript on this machine this window, priced at pay-per-token API rates per model. The token count is all of them: input, output and cache."><span>At API prices</span><span class="ut-cost">${money(usd)}${tok > 0 ? ` · ${fmtTokens(tok)} tokens` : ''}</span></div>`;
   // How big this window's 100% is, against the average of the (up to) 4 windows before it.
   const cap = usageCapacity(usd, pct); // usage-core.js
   const before = usageWindows(usageHist, key, m.span, m.reset, now).filter(w => w.end < end - 60000).slice(-4).map(w => usageCapacity(w.usd, w.last)).filter(v => v != null);

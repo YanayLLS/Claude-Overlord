@@ -112,6 +112,7 @@ const TOOLS = [
   ['pr_repos_add', 'Watch more repos for PRs (owner/name), as ticking them in the PR settings. Turns PR notifications on. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
   ['pr_repos_remove', 'Stop watching repos for PRs. A release repo (locked) is refused. Returns the watchlist.', obj({ repos: { type: 'array', items: { type: 'string' }, description: 'Repos as owner/name.' } }, ['repos'])],
   ['pr_auto_merge', 'Fix & merge PRs, as the PRs panel\'s Auto-merge: Overlord keeps each one green and merges it. No urls: every open PR of yours that can be armed ("Auto-merge all"). on false cancels. Returns the urls changed.', obj({ urls: { type: 'array', items: { type: 'string' }, description: 'PR urls (https://github.com/owner/name/pull/N). Default: all of yours.' }, on: { type: 'boolean', description: 'Default true.' }, always: { type: 'boolean', description: 'The panel\'s "Always" tick: true keeps every PR of yours armed, new ones too; false unticks it.' }, merge: { type: 'boolean', description: 'The panel\'s Merge switch: false keeps armed PRs green (fixes red checks and conflicts) but never updates or merges them; true merges once green (default).' } })],
+  ['usage_get', 'The usage meters of the main Claude login, as the usage window shows them. Fields: fetchedAt, meters [{ key, label, pct, reset, usd, tokens }]; usd and tokens are this window\'s total from this machine\'s transcripts at API prices.', obj({})],
   ['account_list', 'The Claude logins saved in Overlord (label, email) and which one is the main login every unpinned agent runs on.', obj({})],
   ['account_switch', 'Switch the main Claude login to a saved one, as the account menu does. Each agent on the main login restarts on it at its next idle moment, resuming its chat.', obj({ label: S('Saved login label (account_list).') }, ['label'])],
   ['agent_account', 'Run one agent on a saved Claude login, as its "Run as" menu does; the main login and other agents stay. The main login label unpins it. It restarts on it at once, resuming its chat.', obj({ ...AGENT, label: S('Saved login label (account_list).') }, ['agentId', 'label'])],
@@ -336,6 +337,7 @@ function createApi(host) {
       if (x.merge !== undefined) a.merge = x.merge;
       return host.prAutoMerge(a);
     },
+    usage_get: () => host.usage(),
     account_list: () => host.accountList(),
     account_switch: (x) => host.accountSwitch(x.label),
     account_token: (x) => host.accountToken(x.label),

@@ -189,6 +189,12 @@ test('account_token hands a saved login token to a local app', async () => {
   await assert.rejects(api.call('account_token', {}), { status: 400 });
 });
 
+test('usage_get reads the usage meters from the host', async () => {
+  const usage = { fetchedAt: 5, meters: [{ key: 'w', label: 'Week', pct: 41, reset: 9, usd: 3, tokens: 1000 }] };
+  const api = createApi(fakeHost({ usage: () => usage }));
+  assert.deepStrictEqual(await api.call('usage_get', {}), usage);
+});
+
 test('agent_account pins one agent through the host', async () => {
   const calls = [];
   const api = createApi(fakeHost({ agentAccount: (id, l) => (calls.push([id, l]), { account: l }) }));

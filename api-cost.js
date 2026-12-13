@@ -37,7 +37,12 @@ function usageCost(u, model) {
   return u.speed === 'fast' ? usd * 2 : usd; // ponytail: fast mode = 2x, true for Opus 5 / 5.5
 }
 
-// One transcript line -> { k, t, m, c } or null. k dedups: a response is logged once per content
+// Every token of one response: input, cache writes, cache reads and output.
+function usageTokens(u) {
+  return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0);
+}
+
+// One transcript line -> { k, t, m, c, n } or null (c = $, n = tokens). k dedups: a response is logged once per content
 // block, and resumed sessions copy earlier lines into the new file.
 function parseLine(line) {
   if (line.indexOf('"usage"') < 0 || line.indexOf('"assistant"') < 0) return null;
@@ -46,7 +51,7 @@ function parseLine(line) {
   if (j.type !== 'assistant' || !msg || !msg.usage) return null;
   const t = Date.parse(j.timestamp);
   if (isNaN(t)) return null;
-  return { k: (msg.id || '') + ':' + (j.requestId || j.uuid), t, m: msg.model || '', c: usageCost(msg.usage, msg.model) };
+  return { k: (msg.id || '') + ':' + (j.requestId || j.uuid), t, m: msg.model || '', c: usageCost(msg.usage, msg.model), n: usageTokens(msg.usage) };
 }
 
 // Per-file cache: only bytes appended since the last scan are read. { size, rows }
@@ -68,11 +73,11 @@ function jsonlFiles(dir, since, out) {
 let cacheLoaded = false;
 async function loadCache(cachePath) {
   if (cacheLoaded || !cachePath) return; cacheLoaded = true;
-  try { const j = JSON.parse(await fs.promises.readFile(cachePath, 'utf8')); if (j && j.v === 1) for (const [p, r] of Object.entries(j.files || {})) if (!files.has(p)) files.set(p, { size: r.s, rows: r.r.map(([k, t, m, c]) => ({ k, t, m, c })) }); } catch {}
+  try { const j = JSON.parse(await fs.promises.readFile(cachePath, 'utf8')); if (j && j.v === 2) for (const [p, r] of Object.entries(j.files || {})) if (!files.has(p)) files.set(p, { size: r.s, rows: r.r.map(([k, t, m, c, n]) => ({ k, t, m, c, n })) }); } catch {}
 }
 async function saveCache(cachePath) {
   if (!cachePath) return;
-  const out = { v: 1, files: {} }; for (const [p, r] of files) out.files[p] = { s: r.size, r: r.rows.map(x => [x.k, x.t, x.m, x.c]) };
+  const out = { v: 2, files: {} }; for (const [p, r] of files) out.files[p] = { s: r.size, r: r.rows.map(x => [x.k, x.t, x.m, x.c, x.n]) };
   try { await fs.promises.mkdir(path.dirname(cachePath), { recursive: true }); await fs.promises.writeFile(cachePath + '.tmp', JSON.stringify(out)); await fs.promises.rename(cachePath + '.tmp', cachePath); } catch {}
 }
 
@@ -103,16 +108,18 @@ async function scanCosts(root, now, cachePath) {
   if (changed) await saveCache(cachePath);
 }
 
-// Total $ for responses in [start, end], optionally only models whose id contains `model`.
-function sumCost(start, end, model) {
+// Total of one row field for responses in [start, end], optionally only models whose id contains `model`.
+function sumRows(field, start, end, model) {
   const seen = new Set();
-  let usd = 0;
+  let total = 0;
   for (const rec of files.values()) for (const r of rec.rows) {
     if (r.t < start || r.t > end || (model && !r.m.includes(model)) || seen.has(r.k)) continue;
-    seen.add(r.k); usd += r.c;
+    seen.add(r.k); total += r[field] || 0;
   }
-  return usd;
+  return total;
 }
+const sumCost = (start, end, model) => sumRows('c', start, end, model);
+const sumTokens = (start, end, model) => sumRows('n', start, end, model);
 
 // Session id a transcript path belongs to: <sid>.jsonl, or the <sid> folder holding its subagents' files.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -137,11 +144,11 @@ function sumCostBy(start, end, model, keyFn) {
   return out;
 }
 
-// $ per window [{ start, end, model }] over every transcript, however old, in one streaming pass.
+// { usd: [], tok: [] } per window [{ start, end, model }] over every transcript, however old, in one streaming pass.
 // For the one-time backfill of history older than KEEP_MS; keeps no rows, only the dedup keys.
 async function windowCosts(root, wins) {
   const readline = require('readline');
-  const usd = wins.map(() => 0), seen = new Set();
+  const usd = wins.map(() => 0), tok = wins.map(() => 0), seen = new Set();
   const since = Math.min(...wins.map(w => w.start)), until = Math.max(...wins.map(w => w.end));
   for (const [p] of jsonlFiles(root, since, [])) {
     const rl = readline.createInterface({ input: fs.createReadStream(p), crlfDelay: Infinity });
@@ -149,10 +156,10 @@ async function windowCosts(root, wins) {
       const r = parseLine(line);
       if (!r || r.t < since || r.t > until || seen.has(r.k)) continue;
       seen.add(r.k);
-      wins.forEach((w, i) => { if (r.t >= w.start && r.t <= w.end && (!w.model || r.m.includes(w.model))) usd[i] += r.c; });
+      wins.forEach((w, i) => { if (r.t >= w.start && r.t <= w.end && (!w.model || r.m.includes(w.model))) { usd[i] += r.c; tok[i] += r.n; } });
     }
   }
-  return usd;
+  return { usd, tok };
 }
 
-module.exports = { KEEP_MS, windowCosts, priceFor, usageCost, parseLine, scanCosts, sumCost, sumCostBy, sidOf, _files: files, _resetCache: () => { cacheLoaded = false; } };
+module.exports = { KEEP_MS, windowCosts, priceFor, usageCost, usageTokens, parseLine, scanCosts, sumCost, sumTokens, sumCostBy, sidOf, _files: files, _resetCache: () => { cacheLoaded = false; } };
