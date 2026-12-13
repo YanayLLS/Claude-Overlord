@@ -86,7 +86,7 @@ const { parseModelWeekly, parseOauthUsage, modelLabel, carryModelWeekly } = requ
   const ps = [{ t: 1 * H, h: 10, 'h@': 5 * H + 3 }, { t: 4 * H, h: 40, 'h@': 5 * H }, { t: 9 * H, h: 20, 'h@': 12 * H }];
   assert.deepStrictEqual(pastUnstamped(ps, 9 * H).map(w => [w.key, w.start / H, w.end / H]), [['h', 0, 4]]);
   assert.strictEqual(pastUnstamped(ps, 13 * H).length, 2); // the last window ended too (idle account)
-  ps[1]['h$'] = 0;                                   // stamped, even with $0 (nothing on this machine)
+  ps[1]['h$'] = 0; ps[1]['h#'] = 0;                  // stamped, even with $0 (nothing on this machine)
   assert.strictEqual(pastUnstamped(ps, 9 * H).length, 0);
   stampWindowCosts([{ t: 1, 'm:fable': 5, 'm:fable@': 9 }], [{ key: 'm:fable', span: 5, reset: 9 }], 1, (a, b, m) => { assert.strictEqual(m, 'fable'); return 1; });
 }
@@ -214,4 +214,20 @@ console.log('ok — all usage-core checks passed');
   assert.strictEqual(fmtShare(0.05), '0.05%'); assert.strictEqual(fmtShare(0.001), '<0.01%');
   assert.strictEqual(fmtShare(3.14), '3.1%'); assert.strictEqual(fmtShare(42.4), '42%');
   console.log('usage shares ok');
+}
+
+// ── tokens ride next to each window's $
+{
+  const { usageWindows, stampWindowCosts, pastUnstamped, applyBackfill, fmtTokens } = require('./usage-core');
+  const H = 3600000, S = 5 * H;
+  const hist = [{ t: 4 * H, h: 40, 'h@': 5 * H, 'h$': 20 }, { t: 9 * H, h: 20, 'h@': 12 * H }];
+  stampWindowCosts(hist, [{ key: 'h', span: S, reset: 12 * H }], 9 * H, () => 7, -Infinity, () => 500);
+  assert.deepStrictEqual(hist.map(p => [p['h$'], p['h#']]), [[20, 500], [7, 500]]); // a stored $ is kept, tokens filled in
+  assert.strictEqual(usageWindows(hist, 'h', S, 12 * H, 9 * H)[0].tok, 500);
+  // old history: $ but no tokens still goes to the backfill
+  assert.strictEqual(pastUnstamped([{ t: 4 * H, h: 40, 'h@': 5 * H, 'h$': 20 }], 9 * H).length, 1);
+  const w = (p) => ({ p, key: 'h' }), a = {}, b = { 'h$': 20 }, c = { 'h$': 20 };
+  applyBackfill([w(a), w(b), w(c)], { usd: [1.234, 20.001, 3], tok: [10, 11, 12] });
+  assert.deepStrictEqual([a, b, c], [{ 'h$': 1.23, 'h#': 10 }, { 'h$': 20, 'h#': 11 }, { 'h$': 20, 'h#': 0 }]); // c: transcripts partly deleted, tokens unknown
+  assert.deepStrictEqual([950, 1500, 45200000, 1234000000].map(fmtTokens), ['950', '1.5k', '45.2M', '1.23B']);
 }

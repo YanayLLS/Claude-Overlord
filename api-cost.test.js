@@ -1,6 +1,6 @@
 // Run: node api-cost.test.js
 const assert = require('assert');
-const { priceFor, usageCost, parseLine, windowCosts } = require('./api-cost');
+const { priceFor, usageCost, usageTokens, parseLine, windowCosts } = require('./api-cost');
 
 // windowCosts: one pass over old transcripts, $ per window, a response counted once even if copied
 {
@@ -12,7 +12,7 @@ const { priceFor, usageCost, parseLine, windowCosts } = require('./api-cost');
   fs.writeFileSync(path.join(root, 'resumed.jsonl'), a + '\n');
   const T = Date.parse('2026-01-01T00:00:00Z'), H = 3600000;
   windowCosts(root, [{ start: T, end: T + 2 * H, model: '' }, { start: T, end: T + 5 * H, model: '' }, { start: T, end: T + 5 * H, model: 'fable' }])
-    .then(r => { assert.deepStrictEqual(r, [25, 75, 50]); fs.rmSync(root, { recursive: true, force: true }); console.log('api-cost windows ok'); });
+    .then(r => { assert.deepStrictEqual(r, { usd: [25, 75, 50], tok: [1e6, 2e6, 1e6] }); fs.rmSync(root, { recursive: true, force: true }); console.log('api-cost windows ok'); });
 }
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
@@ -42,7 +42,8 @@ assert.strictEqual(usageCost({ output_tokens: 5 }, '<synthetic>'), 0);
 const line = JSON.stringify({ type: 'assistant', requestId: 'r1', timestamp: '2026-09-27T14:04:47.197Z',
   message: { id: 'm1', model: 'claude-opus-5-5', usage: { output_tokens: 1e6 } } });
 const r = parseLine(line);
-assert.strictEqual(r.k, 'm1:r1'); near(r.c, 20); assert.strictEqual(r.t, Date.parse('2026-09-27T14:04:47.197Z'));
+assert.strictEqual(r.k, 'm1:r1'); near(r.c, 20); assert.strictEqual(r.n, 1e6);
+assert.strictEqual(usageTokens({ input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }), 10); assert.strictEqual(r.t, Date.parse('2026-09-27T14:04:47.197Z'));
 assert.strictEqual(parseLine('{"type":"user","message":{"content":"usage assistant"}}'), null);
 assert.strictEqual(parseLine('not json "usage" "assistant"'), null);
 console.log('api-cost ok');
@@ -70,7 +71,7 @@ console.log('api-cost ok');
 // scanCosts keeps its per-file cache on disk: a new run (an app restart) reads only bytes written since.
 {
   const os = require('os'), fs = require('fs'), path = require('path');
-  const { scanCosts, sumCost, _files, _resetCache } = require('./api-cost');
+  const { scanCosts, sumCost, sumTokens, _files, _resetCache } = require('./api-cost');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-cache-')), cache = path.join(root, 'cache', 'cost.json'), f = path.join(root, 'p', 's.jsonl');
   fs.mkdirSync(path.dirname(f), { recursive: true });
   const now = Date.now(), ts = new Date(now - 60000).toISOString();
@@ -84,6 +85,7 @@ console.log('api-cost ok');
     await scanCosts(root, now, cache);
     assert.strictEqual(_files.get(f).rows.length, 2, 'row a from the cache, row b read fresh');
     assert.strictEqual(sumCost(now - 3600000, now, ''), 40);
+    assert.strictEqual(sumTokens(now - 3600000, now, ''), 2e6); // tokens survive the disk cache
     fs.rmSync(root, { recursive: true, force: true }); console.log('api-cost cache ok');
   })().catch(e => { console.error(e); process.exit(1); }));
 }

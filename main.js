@@ -880,7 +880,7 @@ function sendFullState() {
     if (a.compacting) send({ type: 'compacting', id, active: true });
   }
   if (lastUsage) send({ type: 'usage', usage: lastUsage });
-  if (lastUsageCost) send({ type: 'usageCost', cost: lastUsageCost, shares: lastUsageShares });
+  if (lastUsageCost) send({ type: 'usageCost', cost: lastUsageCost, tokens: lastUsageTokens, shares: lastUsageShares });
   send({ type: 'accountInfo', ...getCurrentAccountInfo() });
   if (remoteServer) sendPeersState(); // only meaningful once the server picked its port
   // Replay peer messages still awaiting approval so a renderer reload keeps them visible
@@ -1428,7 +1428,9 @@ function agentSteps({ id, toolId, agentId }) {
   } catch {}
   const events = [];
   if (file) try { for (const l of fs.readFileSync(file, 'utf8').split('\n')) { if (!l.trim()) continue; const e = parseLineForTimeline(l); if (e) events.push(...e.filter(x => x.type !== 'prompt' && x.type !== 'mode')); } } catch {}
-  send({ type: 'agentSteps', id, toolId, events: events.slice(-200) });
+  let model = ''; // the model its own transcript says answered (an Agent call without `model` inherits the parent's)
+  if (file) try { const m = [...fs.readFileSync(file, 'utf8').matchAll(/"model":"(claude-[^"]+)"/g)].pop(); if (m) model = m[1]; } catch {}
+  send({ type: 'agentSteps', id, toolId, events: events.slice(-200), model });
 }
 // The tail of a background shell's output (the CLI streams it to <tmp>/claude/…/tasks/<id>.output). Only those files.
 function bgTail({ id, file }) {
@@ -4126,8 +4128,8 @@ function armClickupTimer() {
 let usageHeadersLogged = false; // log the rate-limit header names once, not every poll
 // Set before any programmatic quit so the close confirmation doesn't block it.
 let forceQuit = false;
-const { parseModelWeekly, parseOauthUsage, carryModelWeekly, appendUsageSample, usageMeters, stampWindowCosts, pastUnstamped, ranOnActive, agentShares } = require('./usage-core');
-const { scanCosts, sumCost, sumCostBy, KEEP_MS: COST_KEEP_MS } = require('./api-cost');
+const { parseModelWeekly, parseOauthUsage, carryModelWeekly, appendUsageSample, usageMeters, stampWindowCosts, pastUnstamped, applyBackfill, ranOnActive, agentShares } = require('./usage-core');
+const { scanCosts, sumCost, sumTokens, sumCostBy, KEEP_MS: COST_KEEP_MS } = require('./api-cost');
 // What each meter's current window would have cost at API prices, from every transcript on this machine.
 // The transcript walk (every .jsonl under ~/.claude/projects, stat'd one by one) runs at most every
 // COST_SCAN_MS; the per-meter sums from the cached rows are cheap and follow every usage poll.
@@ -4150,23 +4152,24 @@ function computeAgentShares(usage, now) {
   return out;
 }
 let lastUsageShares = null;
-let lastUsageCost = null, costScanning = false, lastCostScanAt = 0;
+let lastUsageCost = null, lastUsageTokens = null, costScanning = false, lastCostScanAt = 0;
 async function sendUsageCost(usage) {
   if (costScanning) return;
   costScanning = true;
   try {
     const now = Date.now();
     if (now - lastCostScanAt >= COST_SCAN_MS) { lastCostScanAt = now; await scanCosts(path.join(os.homedir(), '.claude', 'projects'), now, path.join(STATE_DIR, 'cost-cache.json')); } // kept on disk: a restart reads only what's new
-    const cost = {};
+    const cost = {}, tokens = {};
     for (const m of usageMeters(usage)) {
-      const end = m.reset > now ? m.reset : now;
-      cost[m.key] = sumCost(end - m.span, now, m.key.startsWith('m:') ? m.key.slice(2) : '');
+      const end = m.reset > now ? m.reset : now, model = m.key.startsWith('m:') ? m.key.slice(2) : '';
+      cost[m.key] = sumCost(end - m.span, now, model);
+      tokens[m.key] = sumTokens(end - m.span, now, model);
     }
-    lastUsageCost = cost;
+    lastUsageCost = cost; lastUsageTokens = tokens;
     lastUsageShares = computeAgentShares(usage, now);
-    send({ type: 'usageCost', cost, shares: lastUsageShares });
+    send({ type: 'usageCost', cost, tokens, shares: lastUsageShares });
     // Each window's $ rides in the history, so past weeks/sessions keep their "100% = $X" after the transcripts age out.
-    stampWindowCosts(loadUsageHistory()[usageAccountKey()], usageMeters(usage), now, sumCost, now - COST_KEEP_MS);
+    stampWindowCosts(loadUsageHistory()[usageAccountKey()], usageMeters(usage), now, sumCost, now - COST_KEEP_MS, sumTokens);
     backfillUsageCosts();
   } catch (e) { console.log('[Overlord] API cost scan failed:', e.message); }
   finally { costScanning = false; }
@@ -4217,11 +4220,11 @@ function backfillUsageCosts() {
   if (!todo.length) return;
   const child = require('child_process').fork(path.join(__dirname, 'usage-backfill.js'), [], { stdio: 'ignore' });
   try { os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW); } catch {}
-  child.on('message', (usd) => {
-    todo.forEach((w, i) => { w.p[w.key + '$'] = +usd[i].toFixed(2); });
+  child.on('message', (sums) => {
+    applyBackfill(todo, sums);
     saveUsageHistory();
     send({ type: 'usageStamped' });
-    console.log('[Overlord] Usage $ backfilled for', todo.length, 'windows');
+    console.log('[Overlord] Usage $ and tokens backfilled for', todo.length, 'windows');
   });
   child.on('error', (e) => console.log('[Overlord] Usage backfill failed:', e.message));
   child.send({ root: path.join(os.homedir(), '.claude', 'projects'), wins: todo.map(({ start, end, model }) => ({ start, end, model })) });
@@ -6757,6 +6760,7 @@ function apiHost() {
     prList: (o) => prClaimsApi.list(o), prMerge: (pr) => prClaimsApi.merge(pr), prApprove: (pr) => prClaimsApi.approve(pr),
     releasePause: (on, until, note) => releases.agentApi.pause(on, until, note),
     prFix: (pr) => prClaimsApi.fix(pr), prHide: ({ pr, how, undo, hours }) => prClaimsApi.hide(pr, how, undo, hours),
+    usage: () => ({ fetchedAt: (lastUsage && lastUsage.fetchedAt) || null, meters: usageMeters(lastUsage).map(m => ({ key: m.key, label: m.label, pct: m.pct, reset: m.reset || null, usd: lastUsageCost?.[m.key] ?? null, tokens: lastUsageTokens?.[m.key] ?? null })) }),
     accountList: () => { const d = loadAccounts(); return { main: d.activeLabel || null, accounts: d.accounts.map(x => ({ label: x.label, email: x.email || null, signedIn: x.label === d.activeLabel ? !!getApiKey() : !acctCore.needsSignIn(d, x) })) }; },
     agentAccount: (id, label) => { if (!findAccount(loadAccounts(), label)) throw new ApiError(404, `no saved login ${label}`); handleIpc({ type: 'setAgentAccount', id, label }); return { account: agents.get(id).account || null }; },
     accountToken: async (want) => {

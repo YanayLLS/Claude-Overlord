@@ -125,14 +125,14 @@ function usageWindows(points, key, span, currentReset, now) {
   ends.add(cur);
   return [...ends].sort((a, b) => a - b).filter(e => e <= cur).map(end => {
     const start = end - span;
-    let last = null, usd = null;
+    let last = null, usd = null, tok = null;
     // A reading belongs to the window its own reset names, so after an early (mid-week) reset the
     // old window ends at its last reading instead of picking up the new window's. No reset stored: by time.
     for (const p of points || []) {
       if (p[key] == null || !(p[key + '@'] ? Math.round(p[key + '@'] / 60000) * 60000 === end : p.t > start && p.t <= end)) continue;
-      last = p[key]; usd = p[key + '$'] ?? null;
+      last = p[key]; usd = p[key + '$'] ?? null; tok = p[key + '#'] ?? null;
     }
-    return { start, end, last, usd };
+    return { start, end, last, usd, tok };
   }).filter((w, i, all) => w.last != null || i === all.length - 1);
 }
 
@@ -155,34 +155,54 @@ function pickSwitchTarget(active, others, at = 99) {
   return best ? best.label : null;
 }
 
-// Ended windows (reset <= now; an idle account's last week counts too) whose last history point has no '<key>$' yet: [{ p, key, start, end, model }].
+// Ended windows (reset <= now; an idle account's last week counts too) whose last history point has no '<key>$' or '<key>#' (tokens) yet: [{ p, key, start, end, model }].
 // Grouped by reset rounded to the minute, as usageWindows does (resets_at jitters by milliseconds).
 function pastUnstamped(points, now) {
   const out = [];
   if (!points || !points.length) return out;
   const keys = new Set();
-  for (const p of points) for (const k in p) if (k !== 't' && !/[@$]$/.test(k)) keys.add(k);
+  for (const p of points) for (const k in p) if (k !== 't' && !/[@$#]$/.test(k)) keys.add(k);
   for (const key of keys) {
     const span = key === 'h' ? H5 : D7, model = key.startsWith('m:') ? key.slice(2) : '';
     const round = r => Math.round(r / 60000);
     const lastOf = new Map();
     for (const p of points) if (p[key] != null && p[key + '@'] && p[key + '@'] <= now) lastOf.set(round(p[key + '@']), p);
-    for (const p of lastOf.values()) if (p[key + '$'] == null) out.push({ p, key, start: p[key + '@'] - span, end: p.t, model });
+    for (const p of lastOf.values()) if (p[key + '$'] == null || p[key + '#'] == null) out.push({ p, key, start: p[key + '@'] - span, end: p.t, model });
   }
   return out;
 }
 
-// Writes '<key>$' (the window's $ so far) onto history points: the newest point always, and the
-// last point of each past window once. costFn(start, end, model) reads the transcripts, so
+// Writes '<key>$' and '<key>#' (the window's $ and tokens so far) onto history points: the newest point always, and the
+// last point of each past window once. costFn / tokFn(start, end, model) read the transcripts, so
 // windows that started before `since` (older than the scanned transcripts) are left for the backfill.
-function stampWindowCosts(points, meters, now, costFn, since = -Infinity) {
+function stampWindowCosts(points, meters, now, costFn, since = -Infinity, tokFn) {
   if (!points || !points.length) return;
   const newest = points[points.length - 1];
   for (const m of meters) {
-    if (newest[m.key] != null) newest[m.key + '$'] = costFn((m.reset > now ? m.reset : now) - m.span, now, m.key.startsWith('m:') ? m.key.slice(2) : '');
+    if (newest[m.key] == null) continue;
+    const start = (m.reset > now ? m.reset : now) - m.span, model = m.key.startsWith('m:') ? m.key.slice(2) : '';
+    newest[m.key + '$'] = costFn(start, now, model);
+    if (tokFn) newest[m.key + '#'] = tokFn(start, now, model);
   }
-  for (const w of pastUnstamped(points, now)) if (w.start >= since) w.p[w.key + '$'] = costFn(w.start, w.end, w.model);
+  for (const w of pastUnstamped(points, now)) {
+    if (w.start < since) continue;
+    if (w.p[w.key + '$'] == null) w.p[w.key + '$'] = costFn(w.start, w.end, w.model);
+    if (tokFn && w.p[w.key + '#'] == null) w.p[w.key + '#'] = tokFn(w.start, w.end, w.model);
+  }
 }
+
+// Stamps the deep backfill's result ({ usd, tok } per window of pastUnstamped). A stored $ stays. When the transcripts
+// now add up to less than it (old ones deleted since), their token count is partial: stamped 0 = unknown.
+function applyBackfill(wins, { usd, tok }) {
+  wins.forEach((w, i) => {
+    const had = w.p[w.key + '$'];
+    if (had == null) w.p[w.key + '$'] = +usd[i].toFixed(2);
+    w.p[w.key + '#'] = had != null && usd[i] < had * 0.95 ? 0 : tok[i];
+  });
+}
+
+// 950, 1.5k, 45.2M, 1.23B
+function fmtTokens(n) { return n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n); }
 
 // SVG of one meter's % across its window [start, end]: line + area, a dashed "on pace"
 // diagonal, time ticks (hours for a session, weekdays for a week), a dot on the latest reading.
@@ -263,5 +283,5 @@ function agentShares(by, pct) {
 function fmtShare(v) { return v < 0.005 ? '<0.01%' : v < 1 ? v.toFixed(2) + '%' : v < 10 ? v.toFixed(1) + '%' : Math.round(v) + '%'; }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { usagePeak, pickSwitchTarget, parseModelWeekly, parseOauthUsage, parseExtraUsage, modelLabel, carryModelWeekly, appendUsageSample, usageMeters, usageWindows, usageCapacity, pastUnstamped, stampWindowCosts, usageChartSvg, usageFillGradient, ranOnActive, agentShares, fmtShare, MODEL_7D_RE };
+  module.exports = { usagePeak, pickSwitchTarget, parseModelWeekly, parseOauthUsage, parseExtraUsage, modelLabel, carryModelWeekly, appendUsageSample, usageMeters, usageWindows, usageCapacity, pastUnstamped, stampWindowCosts, applyBackfill, fmtTokens, usageChartSvg, usageFillGradient, ranOnActive, agentShares, fmtShare, MODEL_7D_RE };
 }

@@ -965,6 +965,7 @@
     if (shell) api.send({ type: 'bgTail', id: selectedId, file: b.dataset.bgout });
     else api.send({ type: 'agentSteps', id: selectedId, toolId: b.dataset.jump });
   }
+  const modelLabel = (m) => String(m || '').replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^\w/, x => x.toUpperCase());
   function hideHover() { hoverFor = null; hoverEl.hidden = true; }
   // The live line of the hover card: a shell's last output lines, an agent's step count and latest step.
   function hoverLive(msg) {
@@ -973,6 +974,7 @@
     if (msg.type === 'bgTail' && hoverFor.dataset.bgout === msg.file) { const ls = termHtml(msg.text || '').split('\n').filter(l => l.replace(/<[^>]+>/g, '').trim()).slice(-3); box.className = 'hv-live out'; box.innerHTML = ls.length ? ls.join('\n') : 'No output yet'; } // its last lines, in their colours
     if (msg.type === 'agentSteps' && hoverFor.dataset.jump === msg.toolId) {
       const tools = (msg.events || []).filter(e => e.type === 'tool'), last = tools[tools.length - 1], v = last && toolView(last, true);
+      if (msg.model && !hoverEl.querySelector('.hv-model')) { const k = hoverEl.querySelector('.hv-h'); if (k) k.insertAdjacentHTML('afterend', `<div class="hv-k hv-model" title="${escH(msg.model)}">Model: ${escH(modelLabel(msg.model))}</div>`); }
       box.className = 'hv-live'; box.textContent = tools.length ? `${tools.length} step${tools.length > 1 ? 's' : ''} · ${v.verb}${v.target ? ' ' + v.target : ''}` : 'Starting…';
     }
   }
@@ -1010,7 +1012,7 @@
       return `<button type="button" role="menuitem" class="bga bgsh" data-bgout="${escH(d.bgOut)}" data-bgname="${escH(name)}" data-cmd="${escH(a2.command || '')}">${ICON.cmd}<span class="bga-n">${escH(name)}</span><span class="bga-t" data-live="s${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('')
       + mons.map(e => `<button type="button" role="menuitem" class="bga">${ICON.cmd}<span class="bga-n">${escH((e.args || {}).description || 'Monitor')}</span><span class="bga-t" data-live="m${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`).join('')
       + bg.map(e => { const a2 = e.args || {};
-        return `<button type="button" role="menuitem" class="bga" data-jump="${escH(e.toolId)}" data-kind="${escH(a2.subagent_type || '')}" data-task="${escH(String(a2.prompt || '').split('\n').find(l => l.trim()) || '')}">${ICON.agent}<span class="bga-n">${escH(a2.description || a2.subagent_type || 'Agent')}</span><span class="bga-t" data-live="b${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('');
+        return `<button type="button" role="menuitem" class="bga" data-jump="${escH(e.toolId)}" data-kind="${escH(a2.subagent_type || '')}" data-task="${escH(String(a2.prompt || '').split('\n').find(l => l.trim()) || '')}">${ICON.agent}<span class="bga-n">${escH(a2.description || a2.subagent_type || 'Agent')}</span>${a2.model ? `<span class="bga-m">${escH(a2.model)}</span>` : ''}<span class="bga-t" data-live="b${escH(e.toolId)}">${since(e)}</span><span class="bga-dot"></span></button>`; }).join('');
     // A menu on the CLI's screen that main didn't flag (a question with previews, say): still a question card, not the raw terminal.
     if (!perm) {
       const rw = screenRewind(selectedId); if (rw) return h + rewindHtml(rw);
