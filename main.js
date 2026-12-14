@@ -5598,10 +5598,12 @@ function featureAgentArgs(cwd) {
   if (settings.peersEnabled) notes.push('Overlord peer messaging: when the user asks you to send or forward a message to another agent, '
     + 'end your reply with a line: PEER-SEND AgentName@target: followed by the message you compose (it may continue to the end of your reply). '
     + 'Use the peer machine name as target, for an agent on a teammates machine (for one in this same Overlord use agent_message, below). '
-    + 'Only do this when the user asks you to message another agent. Never use SendMessage or teammate mentions for cross-Overlord messaging.');
+    + 'Only do this when the user asks you to message another agent. Never use SendMessage or teammate mentions for another Overlord\'s peer machine.');
   // Claude Code's own SendMessage only reaches agents whose Claude is running: one CPU saving put to sleep was unreachable.
   notes.push('Messaging another agent in this Overlord: use the agent_message tool of the overlord-browser MCP (agent_list shows their names), '
-    + 'not SendMessage or PEER-SEND. It wakes an agent that is asleep. Only when the user asks you to message that agent.');
+    + 'not SendMessage or PEER-SEND. It wakes an agent that is asleep. Only when the user asks you to message that agent. '
+    + 'An agent that agent_list does not show (one on the user\'s other PC, or another session on their Claude account, '
+    + 'shown as Remote Control or cloud): find it with ListAgents and message it with SendMessage.');
   // An agent's own /login is undone by Overlord's credential guard, so a chat stuck on the wrong account switches here.
   notes.push('Claude account: when work must happen as another Claude account (an artifact must belong to another email, '
     + 'the user says to use another account), call account_use of the overlord-browser MCP yourself: it moves only this chat (account_list shows the saved ones). '
