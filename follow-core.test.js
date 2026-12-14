@@ -31,6 +31,20 @@ test('linesHavePrompt scans a JSONL tail', () => {
   assert.ok(!linesHavePrompt(lines.slice(0, 2), key, T0));
 });
 
+test("ownedByAnother: a card never follows a prompt onto another agent's chat", () => {
+  const { ownedByAnother } = require('./follow-core');
+  const agents = new Map([
+    [1, { sessionId: 's1', jsonlFile: '/p/s1.jsonl' }],
+    [2, { sessionId: 's2', jsonlFile: '/p/s2.jsonl' }],
+    [3, { sessionId: 's3', jsonlFile: '/p/s3.jsonl', archived: true }],
+  ]);
+  assert.ok(ownedByAnother(agents, 1, '/p/s2.jsonl'));
+  assert.ok(ownedByAnother(agents, 1, '/elsewhere/s2.jsonl')); // same session, moved by a worktree
+  assert.ok(!ownedByAnother(agents, 1, '/p/s1.jsonl')); // its own
+  assert.ok(!ownedByAnother(agents, 1, '/p/new.jsonl')); // nobody's: a /clear or /resume
+  assert.ok(!ownedByAnother(agents, 1, '/p/s3.jsonl')); // archived: resuming that chat is allowed
+});
+
 test('findSessionFile: a session the CLI moved to a worktree is found by its name, the known place wins', () => {
   const fs = require('fs'), path = require('path');
   const { findSessionFile } = require('./follow-core');

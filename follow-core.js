@@ -34,6 +34,13 @@ function linesHavePrompt(lines, key, since) {
   return false;
 }
 
+// Is `file` the chat of another open card? Matching text is not ownership: a short reply, or a message copied between
+// agents, sits in several chats, and following it put one agent's card on another's.
+function ownedByAnother(agents, id, file) {
+  const session = path.basename(file, '.jsonl');
+  return [...agents].some(([other, a]) => other !== id && !a.archived && (a.sessionId === session || a.jsonlFile === file));
+}
+
 // Where a session's transcript is now. EnterWorktree / ExitWorktree make the CLI move it, under the same name, to the
 // new folder's project dir. `file` itself when it is there, else the newest one of that name, else null.
 function findSessionFile(projectsDir, file) {
@@ -46,4 +53,4 @@ function findSessionFile(projectsDir, file) {
   return best;
 }
 
-module.exports = { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile };
+module.exports = { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile, ownedByAnother };

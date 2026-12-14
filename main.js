@@ -165,7 +165,7 @@ const { durationStats, runningWorkflows, checksEta, checkSummary } = require('./
 const prGate = require('./pr-gate');
 const { sessionSwitchKind } = require('./resume-core');
 const { interruptedBy } = require('./interrupt-core');
-const { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile } = require('./follow-core');
+const { promptKey, recordHasPrompt, linesHavePrompt, findSessionFile, ownedByAnother } = require('./follow-core');
 const { applyBgRecord, busyBgCount } = require('./bg-core');
 const { unsettledJobFor } = require('./daemon-jobs');
 const { applyAskRecord, liveTurnIn, dialogAtEnd } = require('./ask-core');
@@ -806,6 +806,7 @@ function followPrompts() {
     if (!p || now - p.at < FOLLOW_AFTER_MS) continue;
     if (now - p.at > FOLLOW_GIVE_UP_MS) { a.pendingPrompt = null; continue; }
     for (const file of touchedSince(a, p.at)) {
+      if (ownedByAnother(agents, id, file)) continue;
       let tail; try { tail = readTail(file, FOLLOW_TAIL_BYTES); } catch { continue; }
       if (!linesHavePrompt(tail.text.split('\n'), p.key, p.at)) continue;
       a.pendingPrompt = null;
