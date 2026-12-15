@@ -57,6 +57,8 @@ const EVENTS = [
   ['agentRunAs', 'agent.account', 'The Claude login an agent runs on changed: its CLI started, restarted on another login, or stopped. Fields: agentId, running, account (saved login label; null when not running or on an unsaved main login).', (m) => ({ agentId: m.id, running: !!m.runAs, account: (m.runAs && m.runAs.label) || null })],
   ['agentCwd', 'agent.moved', 'An agent moved to another folder (converted to a feature: it now works in the feature\'s worktree). Fields: agentId, cwd, feature.', (m) => ({ agentId: m.id, cwd: m.cwd, feature: m.feature || null })],
   ['featureRepoAdded', 'feature.repo_added', 'An agent in a feature edited a repo the feature did not have yet, so that repo got the feature\'s worktree and joined it. Fields: agentId, feature, repo, path, branch.', (m) => ({ agentId: m.id, feature: m.feature, repo: m.repo, path: m.path, branch: m.branch })],
+  ['cloudAgent', 'cloud.agent', 'A cloud chat (a chat run in Claude\'s cloud) was started or changed. Fields: cloudId, cloud ({ id, cwd, title, prompt, status, sessionId, url, error, createdAt, teleportedAt }). status: launching (claude --cloud is starting it) | launched (the session exists, link in url; the CLI offers no progress, so Overlord cannot tell running from done) | failed (error says why). teleportedAt is set once it was brought to a local agent.', (m) => ({ cloudId: m.cloudId, cloud: m.cloud })],
+  ['cloudAgentRemoved', 'cloud.removed', 'A cloud chat card was removed from Overlord (the cloud session itself is untouched). Fields: cloudId.', (m) => ({ cloudId: m.cloudId })],
   ['worktreeStatus', 'worktree.status', 'Worktrees were checked for whether they are safe to delete (every 5 minutes, and when a menu or Remove dialog opens). Fields: statuses ({ path: { level, dirty, unpushed, ahead, pr } }). level: dirty (uncommitted files: removing loses them) | unpushed (commits on no remote: removing loses them) | open (pushed, not in base yet; pr when one is open) | merged (all of it is in origin/<base>, squash and rebase merges included: safe to remove) | unknown.', (m) => ({ statuses: m.statuses || {} })],
   ['releasePause', 'release.paused', 'Prod releases were paused (pause set) or resumed (pause null), by you or a teammate. Fields: pause ({ by, at, until, note } or null).', (m) => ({ pause: m.pause || null })],
   ['chatMsg', 'chat.message', 'A peer-chat message was sent or received. Fields: conversation ({type: peer | group, id}), group, message.', (m) => ({ conversation: m.key, group: m.groupName, message: m.msg })],
@@ -83,7 +85,7 @@ const TOOLS = [
   ['overlord_info','Overlord version, API version, and counts of agents and connected peers.', obj({})],
   ['agents_list', 'Every agent: id, name, title, folder, status (active | waiting), what it is pending on (permission | question | null), archived.', obj({ includeArchived: { type: 'boolean', description: 'Also list archived agents. Default false.' } })],
   ['agent_get', 'One agent in full: the agents_list fields plus its last prompt, last reply, open tools and an open question\'s input.', obj(AGENT, ['agentId'])],
-  ['agent_create', 'Start a new agent in a folder, optionally with a first prompt. Returns its id.', obj({ cwd: S('Absolute folder path the agent works in.'), prompt: S('First prompt, submitted once the agent is ready.'), title: S('Chat name, shown from the start and kept: automatic naming never replaces it, the user can still rename it.'), folder: S('Sidebar folder (by name) the agent goes in, inside its project. Made when missing.') }, ['cwd'])],
+  ['agent_create', 'Start a new agent in a folder, optionally with a first prompt. Returns its id.', obj({ cwd: S('Absolute folder path the agent works in.'), prompt: S('First prompt, submitted once the agent is ready.'), title: S('Chat name, shown from the start and kept: automatic naming never replaces it, the user can still rename it.'), folder: S('Sidebar folder (by name) the agent goes in, inside its project. Made when missing.'), remote: { type: 'boolean', description: 'true: this chat is remote-controllable (Claude app, claude.ai/code) even when the Remote Control setting is off.' } }, ['cwd'])],
   ['agent_send', 'Send an agent a message (a prompt), as typing it in its chat. Queued until the agent is at its prompt; returns at once. Failure arrives as an agent.send_failed event.', obj({ ...AGENT, text: S('The message.') }, ['agentId', 'text'])],
   ['agent_ask', 'Ask an agent something and wait for its answer: sends the message, waits for the turn to end, returns the reply. Returns early with pending set when the agent stops to ask for a permission or answer.', obj({ ...AGENT, text: S('The question or task.'), timeoutSec: N('Give up after this long. Default 600, max 3600.') }, ['agentId', 'text'])],
   ['agent_transcript', 'An agent\'s conversation as structured events (prompt, text, tool, turn, ...), oldest first.', obj({ ...AGENT, limit: N('Last N events. Default 100, max 2000.') }, ['agentId'])],
@@ -97,6 +99,10 @@ const TOOLS = [
   ['agent_focus', 'Show an agent to the user: brings the Overlord window to the front with that agent chat open, as clicking it in the roster.', obj(AGENT, ['agentId'])],
   ['agent_wake', 'Resume an agent that CPU saving put to sleep (its CLI closed while idle), without sending it anything. agent_send and agent_ask wake it on their own.', obj(AGENT, ['agentId'])],
   ['agent_close', 'Close an agent for good (its transcript file stays on disk).', obj(AGENT, ['agentId'])],
+  ['cloud_start', 'Start a chat in Claude\'s cloud (Claude Code on the web) instead of locally, as the new-chat dialog\'s Cloud toggle: runs `claude --cloud "<prompt>"` in the folder and reads the session link from its output. Returns at once with the cloud chat (status launching); watch cloud.agent events for launched | failed. The folder should have a GitHub origin remote: without one the call still goes through, with warning set. A cloud chat is not an agent: no terminal, no worktree, not in agents_list.', obj({ cwd: S('Absolute folder path (a git repo) the cloud session works on.'), prompt: S('What the cloud session should do.'), title: S('Card name. Default: the prompt.') }, ['cwd', 'prompt'])],
+  ['cloud_list', 'Every cloud chat: id, cwd, title, prompt, status (launching | launched | failed), sessionId, url (claude.ai/code link), error, createdAt, teleportedAt.', obj({})],
+  ['cloud_teleport', 'Bring a launched cloud chat to this machine, as its Teleport to local button: starts a normal local agent running `claude --teleport <session>` in the chat\'s folder. Returns { agentId, cloud }.', obj({ cloudId: S('Cloud chat id, from cloud_list.') }, ['cloudId'])],
+  ['cloud_remove', 'Remove a cloud chat\'s card from Overlord. The cloud session itself is left alone.', obj({ cloudId: S('Cloud chat id, from cloud_list.') }, ['cloudId'])],
   ['chat_list', 'Peer chat (people on other Overlords): the conversations, each with its last message, and which peers are online.', obj({})],
   ['chat_read', 'Messages of one peer-chat conversation, oldest first.', obj({ ...TO, limit: N('Last N messages. Default 50.') })],
   ['chat_send', 'Send a peer-chat message to a peer or group.', obj({ ...TO, text: S('The message.') }, ['text'])],
@@ -149,7 +155,7 @@ function checkArgs(tool, args) {
 }
 const clamp = (v, def, max) => Math.max(1, Math.min(max, Number.isFinite(v) ? Math.floor(v) : def));
 
-// host: { info, features, getAgentRaw(id), listAgents(includeArchived), getAgent(id), createAgent(cwd, prompt, title), send(id, text, intoDialog),
+// host: { info, features, getAgentRaw(id), listAgents(includeArchived), getAgent(id), createAgent(cwd, prompt, title, folder, remote), send(id, text, intoDialog),
 //   keys(id, data), interrupt(id), archive(id), unarchive(id), close(id), transcript(id), screen(id),
 //   chatList(), chatRead(to), chatSend(to, text), loadWebhooks(), saveWebhooks(list), fetch, log }
 function createApi(host) {
@@ -256,7 +262,7 @@ function createApi(host) {
     overlord_info: () => ({ ...host.info(), apiVersion: API_VERSION }),
     agents_list: (x) => ({ agents: host.listAgents(!!x.includeArchived) }),
     agent_get: (x) => needAgent(x.agentId),
-    agent_create: (x) => ({ agentId: host.createAgent(x.cwd, x.prompt || '', String(x.title || '').trim().slice(0, 200), String(x.folder || '').trim().slice(0, 80)) }),
+    agent_create: (x) => ({ agentId: host.createAgent(x.cwd, x.prompt || '', String(x.title || '').trim().slice(0, 200), String(x.folder || '').trim().slice(0, 80), x.remote === true) }),
     agent_send: (x) => { const a = needAgent(x.agentId); if (a.archived) throw conflict(`agent ${x.agentId} is archived`); host.send(x.agentId, x.text, false); return { queued: true }; },
     agent_ask: (x) => ask(x.agentId, x.text, x.timeoutSec),
     agent_transcript: (x) => { needAgent(x.agentId); const ev = host.transcript(x.agentId) || []; return { events: ev.slice(-clamp(x.limit, 100, 2000)), total: ev.length }; },
@@ -284,6 +290,19 @@ function createApi(host) {
     agent_focus: (x) => { needAgent(x.agentId); host.focus(x.agentId); return { ok: true }; },
     agent_wake: (x) => { const a = needAgent(x.agentId); if (a.archived) throw conflict(`agent ${x.agentId} is archived`); const was = !!a.sleeping; host.wake(x.agentId); return { woke: was }; },
     agent_close: (x) => { needAgent(x.agentId); host.close(x.agentId); return { ok: true }; },
+    cloud_start: async (x) => {
+      const prompt = String(x.prompt || '').trim();
+      if (!prompt) throw bad('prompt must not be empty');
+      return host.cloudStart(x.cwd, prompt.slice(0, 20000), String(x.title || '').trim().slice(0, 200));
+    },
+    cloud_list: () => host.cloudList(),
+    cloud_teleport: async (x) => {
+      const c = (host.cloudList().cloudChats || []).find(c => c.id === x.cloudId);
+      if (!c) throw missing(`no cloud chat ${x.cloudId}`);
+      if (c.status !== 'launched') throw conflict(`cloud chat ${x.cloudId} is ${c.status}: it can be teleported once launched`);
+      return host.cloudTeleport(x.cloudId);
+    },
+    cloud_remove: (x) => host.cloudRemove(x.cloudId),
     chat_list: () => host.chatList(),
     chat_read: (x) => { const m = host.chatRead(target(x)); if (!m) throw missing('no such conversation'); return { messages: m.slice(-clamp(x.limit, 50, 2000)) }; },
     chat_send: (x) => { const r = host.chatSend(target(x), x.text); if (r.error) throw conflict(r.error); return r; },

@@ -70,7 +70,7 @@ curl -s -X POST http://127.0.0.1:7790/v1/agent_ask  -H "Authorization: Bearer $T
 | `overlord_info` | | version, apiVersion, agent and peer counts |
 | `agents_list` | `includeArchived?` | `{ agents: [{ id, name, title, cwd, status, pending, archived, sleeping, crashed, createdAt, sessionId, model }] }` |
 | `agent_get` | `agentId` | The `agents_list` fields plus `lastPrompt`, `lastReply`, `spinner`, open `tools`, the open `question` input and `stats` |
-| `agent_create` | `cwd`, `prompt?`, `title?` (chat name, kept over automatic naming; the user can still rename), `folder?` (sidebar folder by name, made when missing) | `{ agentId }` |
+| `agent_create` | `cwd`, `prompt?`, `title?` (chat name, kept over automatic naming; the user can still rename), `folder?` (sidebar folder by name, made when missing), `remote?` (true: remote-controllable in the Claude app even when the Remote Control setting is off) | `{ agentId }` |
 | `agent_send` | `agentId`, `text` | `{ queued: true }`. The message waits until the agent is at its prompt. If it can't be delivered, an `agent.send_failed` event follows. |
 | `agent_ask` | `agentId`, `text`, `timeoutSec?` (default 600, max 3600) | `{ reply, done, status }`. If the agent stops for you, `done` is false and `pending` says why (`permission` or `question`). `timedOut` or `error` appear when those happen. |
 | `agent_transcript` | `agentId`, `limit?` (default 100) | `{ events, total }`: the chat view's events (`prompt`, `text`, `tool`, `turn`, …) |
@@ -82,6 +82,10 @@ curl -s -X POST http://127.0.0.1:7790/v1/agent_ask  -H "Authorization: Bearer $T
 | `agent_archive`, `agent_unarchive`, `agent_close` | `agentId` | `{ ok: true }` |
 | `agent_wake` | `agentId` | `{ woke }`: resumes an agent CPU saving put to sleep (`woke` false if it wasn't asleep). You rarely need it: `agent_send` and `agent_ask` wake it themselves. |
 | `agent_focus` | `agentId` | `{ ok }`: brings the Overlord window to the front with that agent open, as clicking it in the roster. For apps that link to the agent working on something. |
+| `cloud_start` | `cwd`, `prompt`, `title?` | `{ cloud, github, warning }`. Starts a chat in Claude's cloud (Claude Code on the web) as the new-chat dialog's Cloud toggle: runs `claude --cloud "<prompt>"` in `cwd` and reads the session link from its output. Returns at once with `cloud.status` `launching`; the `cloud.agent` event follows with `launched` or `failed`. `github` is false (and `warning` set) when `cwd` has no GitHub `origin`: it still launches. A cloud chat is not an agent (no terminal or worktree, not in `agents_list`). |
+| `cloud_list` | | `{ cloudChats: [{ id, cwd, title, prompt, status, sessionId, url, error, createdAt, teleportedAt }] }`. `status`: `launching`, `launched` (`url` is the claude.ai/code link) or `failed` (`error`). The CLI has no progress query, so there is no `running` or `done`: open `url` for that. |
+| `cloud_teleport` | `cloudId` | `{ agentId, cloud }`: starts a normal local agent running `claude --teleport <session>` in the chat's folder. 404 unknown id, 409 unless `status` is `launched`. |
+| `cloud_remove` | `cloudId` | `{ ok: true }`: drops the card in Overlord; the cloud session is left alone |
 | `chat_list` | | `{ peersEnabled, me, online, conversations }` |
 | `chat_read` | `peer` or `group`, `limit?` | `{ messages }` |
 | `chat_send` | `peer` or `group`, `text` | `{ conversation, message, offline }`. 409 if no recipient is online. |
@@ -136,6 +140,8 @@ What each field means:
 | `agent.send_failed` | agentId, text |
 | `agent.account` | agentId, running, account: the Claude login its CLI runs on changed (started, restarted on another login after `agent_account` / `account_switch` / `account_use`, or stopped); account is the saved login label, null when not running or on an unsaved main login |
 | `agent.moved` | agentId, cwd, feature: the agent now works in another folder (converted to a feature with `agent_to_feature` or from the UI) |
+| `cloud.agent` | cloudId, cloud (`{ id, cwd, title, prompt, status, sessionId, url, error, createdAt, teleportedAt }`): a cloud chat started or changed; `status` goes `launching` to `launched` or `failed`, and `teleportedAt` is set once it was brought to a local agent |
+| `cloud.removed` | cloudId: a cloud chat card was removed (the cloud session is untouched) |
 | `worktree.status` | statuses (`{ path: { level, dirty, unpushed, ahead, pr } }`): worktrees were checked for whether they are safe to delete, every 5 minutes and when a menu or Remove dialog opens; `level` as in `worktree_status` |
 | `feature.repo_added` | agentId, feature, repo, path, branch: an agent in a feature edited a repo the feature did not have yet; that repo got the feature's worktree (`path`, on `branch`) and joined the feature |
 | `release.paused` | pause (`{ by, at, until, note }`, or null when resumed): prod releases were paused or resumed, here or by a teammate |

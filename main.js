@@ -593,8 +593,9 @@ function agentClaudeFlags(id, { browser = true, cwd = null } = {}) {
 // remote session that the CLI names "<host>-adj-noun" and never retitles, so it gets the
 // agent's title. The flag takes an optional value, so it goes right after `claude`, where
 // the next token is always another flag, never the prompt. cmd.exe line: no quotes/%^&|<>!.
-function claudeBin(name) {
-  if (settings.remoteControl === false) return 'claude';
+// force: this one chat is remote-controllable although the Settings toggle is off (the composer's "Remote control").
+function claudeBin(name, force) {
+  if (settings.remoteControl === false && !force) return 'claude';
   const n = String(name || '').replace(/["%^&|<>!\r\n]/g, '').trim().slice(0, 80);
   return n ? `claude --remote-control "${n}"` : 'claude --remote-control';
 }
@@ -607,7 +608,7 @@ function syncRemoteControl() {
   const want = settings.remoteControl !== false;
   for (const [id, a] of agents) {
     const t = terminals.get(id);
-    if (!t || a.rc === want || a._rcSyncing || !a.claudeReady || !a.isWaiting || a.crashed || inputBuffers.get(id)) continue;
+    if (!t || a.rc === want || (a.rcForce && !want) || a._rcSyncing || !a.claudeReady || !a.isWaiting || a.crashed || inputBuffers.get(id)) continue;
     a._rcSyncing = true;
     try { t.write('/remote-control\r'); } catch { a._rcSyncing = false; continue; }
     setTimeout(() => {
@@ -1735,6 +1736,7 @@ function restoreAgents(state) {
   if (!state) state = loadState();
   if (!settings._merged) { settings = { ...settings, ...state.settings }; settings._merged = true; settleWorldFlag(); }
   const saved = state.agents;
+  settleCloudOnBoot();
   _stateRestored = true; // from here on the in-memory agent list is the truth; saving is safe
   if (saved.length === 0) return;
 
@@ -2103,7 +2105,7 @@ function doSpawnTerminal(id, attached) {
   const useResume = hasJsonl && !a._resumeFailed;
   const feat = featureAgentArgs(a.cwd);
   if (useResume && !attached) a.rcTitle = a.title; // the launch flag names the remote session (syncRemoteTitle)
-  const claudeCmd = (useResume ? `${claudeBin(a.title)} --resume ${a.sessionId}${skip}` : `${claudeBin()} --session-id ${a.sessionId}${skip}`) + feat.flags + agentClaudeFlags(id, { cwd: a.cwd });
+  const claudeCmd = (useResume ? `${claudeBin(a.title, a.rcForce)} --resume ${a.sessionId}${skip}` : `${claudeBin()} --session-id ${a.sessionId}${skip}`) + feat.flags + agentClaudeFlags(id, { cwd: a.cwd });
   const sh = agentShell();
   // /c, not /k: /k left cmd.exe alive after Claude died, so the pty never exited and
   // crashes went unnoticed (no auto-resume). /c exits with Claude's own exit code.
@@ -2266,10 +2268,12 @@ function takeSpare(cwd) {
 // typed initialPrompt. Must already be shell-safe (see fixRunPlan). A spare is already
 // running, so it can't take one.
 // team: turn on agent teams (only the team dialog's lead needs teammates)
-function createAgent(folderPath, initialPrompt, argPrompt, noSubmit, _unused, quiet) { // quiet: opens in the background, the user stays where they are
+function createAgent(folderPath, initialPrompt, argPrompt, noSubmit, _unused, quiet, opts) { // quiet: opens in the background, the user stays where they are
   const cwd = folderPath || os.homedir();
   protectClaudeConfig();
-  const warm = argPrompt ? null : takeSpare(cwd);
+  const tele = opts && opts.teleport && cloudCore.ID_OK.test(opts.teleport) ? opts.teleport : null; // resumes a cloud session: claude picks the session id itself
+  const forceRc = !!(opts && opts.rc) && settings.remoteControl === false; // composer "Remote control" with the global toggle off
+  const warm = argPrompt || tele || forceRc ? null : takeSpare(cwd);
   const sessionId = warm ? warm.sessionId : crypto.randomUUID();
   const id = warm ? warm.id : nextId++;
   const agent = {
@@ -2282,14 +2286,14 @@ function createAgent(folderPath, initialPrompt, argPrompt, noSubmit, _unused, qu
     lastText: '', lastPrompt: '', title: '', customName: false,
     promptHistory: [], titlePending: false, createdAt: Date.now(),
     crashCount: 0, cronCount: 0, compacting: false, agentName: pickAgentName(), spinnerText: '',
-    archived: false, rc: settings.remoteControl !== false, // a spare only fits when spawned under the same setting (spareKey)
+    archived: false, rc: settings.remoteControl !== false || forceRc, rcForce: forceRc || undefined, // a spare only fits when spawned under the same setting (spareKey)
     stats: { inTok: 0, outTok: 0, cacheTok: 0, cacheRead: 0, ctxTok: 0, turns: 0, durMs: 0, tools: {}, files: 0, modelFamily: modelFamily(defaultModel()), model: defaultModel() || undefined },
   };
   agents.set(id, agent);
 
   const skip = settings.bypassPermissions ? ' --dangerously-skip-permissions' : '';
   const feat = featureAgentArgs(cwd);
-  const claudeCmd = `${claudeBin()} --session-id ${sessionId}${skip}${feat.flags}${agentClaudeFlags(id, { cwd })}${argPrompt ? ` "${argPrompt}"` : ''}`;
+  const claudeCmd = `${claudeBin(undefined, forceRc)} ${tele ? `--teleport ${tele}` : `--session-id ${sessionId}`}${skip}${feat.flags}${agentClaudeFlags(id, { cwd })}${argPrompt ? ` "${argPrompt}"` : ''}`;
   const shell = agentShell();
   const shellArgs = process.platform === 'win32' ? `/c ${claudeCmd}` : ['-c', claudeCmd];
   send({ type: 'agentCreated', id, cwd, sessionId, createdAt: agent.createdAt, agentName: agent.agentName, quiet: !!quiet });
@@ -5619,7 +5623,11 @@ function handleIpc(msg) {
   if (docs && docs.handle(msg)) return;
   if (termPane && /^tp:/.test(msg.type || '')) return termPane.handle(msg);
   switch (msg.type) {
-    case 'createAgent': createAgent(msg.cwd, msg.prompt, undefined, !!msg.prefill); break;
+    case 'createAgent': createAgent(msg.cwd, msg.prompt, undefined, !!msg.prefill, undefined, undefined, msg.remote ? { rc: true } : undefined); break;
+    case 'cloudRepoCheck': cloudRepoCheck(msg.cwd).then(r => send({ type: 'cloudRepoCheck', ...r })); break;
+    case 'startCloudChat': if (msg.cwd && String(msg.prompt || '').trim()) startCloudChat(msg.cwd, String(msg.prompt).trim(), ''); break;
+    case 'teleportCloudChat': try { teleportCloudChat(msg.id); } catch (e) { send({ type: 'toast', text: 'Teleport failed: ' + e.message }); } break;
+    case 'removeCloudChat': cloudRemove(msg.id); break;
     case 'fixChat': fixChat(msg).catch(e => { flog('fixChat failed:', e); send({ type: 'toast', text: 'Fix chat failed: ' + (e.message || 'error') }); }); break;
     case 'listBranches': {
       Promise.all([wt.listBranches(msg.repo), wt.listWorktrees(msg.repo).catch(() => [])])
@@ -6688,6 +6696,74 @@ function apiPending(a) {
   if (a.permSent) return a.askIds?.size ? 'question' : 'permission';
   return null;
 }
+// ── Cloud chats (cloud-core.js): a chat started in Claude's cloud. Saved in settings.cloudAgents, so it survives a restart;
+// it has no agent entry, pty or worktree. The roster draws it from the settings message; cloudAgent / cloudAgentRemoved
+// reach the renderer and the local API's cloud.* events.
+const cloudCore = require('./cloud-core');
+const CLOUD_MAX = 100, CLOUD_LAUNCH_MS = 90000, CLOUD_GRACE_MS = 2500;
+const cloudRuns = new Map(); // cloud id → live launch pty
+const cloudList = () => (settings.cloudAgents = Array.isArray(settings.cloudAgents) ? settings.cloudAgents : []);
+function cloudTouch(c, patch) {
+  Object.assign(c, patch, { updatedAt: Date.now() });
+  saveState();
+  send({ type: 'settings', settings: publicSettings() });
+  send({ type: 'cloudAgent', cloudId: c.id, cloud: cloudCore.apiCloud(c) });
+}
+function cloudRemove(id) {
+  const list = cloudList(), i = list.findIndex(c => c.id === id);
+  if (i < 0) return false;
+  const run = cloudRuns.get(id); if (run) { cloudRuns.delete(id); killPty(run); }
+  list.splice(i, 1);
+  saveState();
+  send({ type: 'settings', settings: publicSettings() });
+  send({ type: 'cloudAgentRemoved', cloudId: id });
+  return true;
+}
+// Whether the folder has a GitHub origin (the cloud works on a clone of it).
+function cloudRepoCheck(cwd) {
+  return new Promise((resolve) => execFile('git', ['remote', 'get-url', 'origin'], { cwd: safeCwd(cwd), timeout: 8000, windowsHide: true }, (e, out) => {
+    const remote = e ? '' : String(out).trim();
+    resolve({ cwd, remote: remote || null, github: cloudCore.isGithubRemote(remote) });
+  }));
+}
+// `claude --cloud "<prompt>"` needs a terminal, so it runs in a pty; the session link is read from its output and the
+// process is let go a moment after. Without a link before it exits or CLOUD_LAUNCH_MS passes, the chat is failed.
+function startCloudChat(cwd, prompt, title) {
+  const list = cloudList();
+  const c = cloudCore.newCloud({ id: 'cl_' + crypto.randomBytes(5).toString('hex'), cwd, prompt, title, now: Date.now() });
+  list.unshift(c);
+  while (list.length > CLOUD_MAX) list.pop();
+  cloudTouch(c, {});
+  const { cmd, env } = cloudCore.cloudLaunch(prompt);
+  let out = '', done = false, grace = null;
+  const finish = (patch) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(grace); const p = cloudRuns.get(c.id); cloudRuns.delete(c.id); if (p) killPty(p); if (cloudList().includes(c)) cloudTouch(c, patch); };
+  const timer = setTimeout(() => finish({ status: 'failed', error: cloudCore.lastLine(out) || 'No session link from claude --cloud within 90 s' }), CLOUD_LAUNCH_MS);
+  try {
+    const shellArgs = process.platform === 'win32' ? `/c ${cmd}` : ['-c', cmd];
+    const proc = agentPty().spawn(agentShell(), shellArgs, { name: 'xterm-256color', cols: 500, rows: 30, cwd: safeCwd(cwd), env: cleanAgentEnv(env) });
+    cloudRuns.set(c.id, proc);
+    proc.onData((d) => {
+      if (done || grace) return;
+      out = (out + d).slice(-20000);
+      const s = cloudCore.parseCloudSession(out);
+      if (s) { cloudTouch(c, { status: 'launched', sessionId: s.id, url: s.url, error: null }); grace = setTimeout(() => finish({}), CLOUD_GRACE_MS); }
+    });
+    proc.onExit(() => { if (!c.url) finish({ status: 'failed', error: cloudCore.lastLine(out) || 'claude --cloud ended without a session link' }); else finish({}); });
+  } catch (e) { finish({ status: 'failed', error: e.message }); }
+  return c;
+}
+// Teleport: the cloud session becomes a normal local agent (`claude --teleport <id>` in the folder).
+function teleportCloudChat(id) {
+  const c = cloudList().find(x => x.id === id);
+  if (!c) throw new ApiError(404, `no cloud chat ${id}`);
+  if (!c.sessionId || !cloudCore.ID_OK.test(c.sessionId)) throw new ApiError(409, 'this cloud chat has no session yet');
+  const agentId = createAgent(c.cwd, undefined, undefined, false, undefined, false, { teleport: c.sessionId });
+  cloudTouch(c, { teleportedAt: Date.now() });
+  return { agentId, cloud: cloudCore.apiCloud(c) };
+}
+// Failed in a run a restart cut short: nothing is running them any more.
+function settleCloudOnBoot() { for (const c of cloudList()) if (c.status === 'launching') { c.status = 'failed'; c.error = 'Overlord closed before the session link arrived'; } }
+
 function apiAgent(a, full) {
   const pending = apiPending(a);
   const o = { id: a.id, name: a.agentName || '', title: a.title || '', cwd: a.cwd, status: shownStatus(a), pending, archived: !!a.archived, sleeping: !!a.sleeping, crashed: !!a.crashed, createdAt: a.createdAt, sessionId: a.sessionId, model: a.stats?.model || null };
@@ -6715,14 +6791,24 @@ function apiHost() {
     info: () => ({ version: app.getVersion(), agents: [...agents.values()].filter(a => !a.archived).length, peersEnabled: !!settings.peersEnabled, peersOnline: connectedPeerNames().length }),
     // Switches that change what an integration will see. bypassPermissions: agents start with
     // --dangerously-skip-permissions, so permission prompts (agent.pending kind permission) are rare.
-    features: () => ({ peerChat: !!settings.peersEnabled, bypassPermissions: !!settings.bypassPermissions, remoteControl: settings.remoteControl !== false, cpuSaving: !!settings.cpuSaving, agentChainLimit: settings.agentChainLimit !== false }),
+    features: () => ({ cloudChats: true, peerChat: !!settings.peersEnabled, bypassPermissions: !!settings.bypassPermissions, remoteControl: settings.remoteControl !== false, cpuSaving: !!settings.cpuSaving, agentChainLimit: settings.agentChainLimit !== false }),
     getAgentRaw: (id) => agents.get(id) || null,
-    listAgents: (withArchived) => [...agents.values()].filter(a => withArchived || !a.archived).map(a => apiAgent(a, false)),
-    getAgent: (id) => (agents.has(id) ? apiAgent(agents.get(id), true) : null),
-    createAgent: (cwd, prompt, title, folder) => {
+    cloudStart: async (cwd, prompt, title) => {
       let dir = false; try { dir = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
       if (!dir) throw new ApiError(400, `not an absolute path to a folder: ${cwd}`);
-      const id = createAgent(cwd, prompt || undefined);
+      const repo = await cloudRepoCheck(cwd);
+      const c = startCloudChat(cwd, prompt, title);
+      return { cloud: cloudCore.apiCloud(c), github: repo.github, warning: repo.github ? null : 'This folder has no GitHub origin remote; the cloud session may fail to start.' };
+    },
+    cloudList: () => ({ cloudChats: cloudList().map(cloudCore.apiCloud) }),
+    cloudTeleport: (id) => teleportCloudChat(id),
+    cloudRemove: (id) => { if (!cloudRemove(id)) throw new ApiError(404, `no cloud chat ${id}`); return { ok: true }; },
+    listAgents: (withArchived) => [...agents.values()].filter(a => withArchived || !a.archived).map(a => apiAgent(a, false)),
+    getAgent: (id) => (agents.has(id) ? apiAgent(agents.get(id), true) : null),
+    createAgent: (cwd, prompt, title, folder, remote) => {
+      let dir = false; try { dir = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
+      if (!dir) throw new ApiError(400, `not an absolute path to a folder: ${cwd}`);
+      const id = createAgent(cwd, prompt || undefined, undefined, false, undefined, false, remote ? { rc: true } : undefined);
       const a = title && agents.get(id);
       // Same as a user rename (renameAgent quiet): customName blocks Claude Code's ai-title and the prompt-as-name.
       if (a) { a.title = title; a.customName = true; send({ type: 'title', id, text: title, customName: true }); saveState(); }

@@ -15,7 +15,7 @@ function fakeHost(over = {}) {
     getAgentRaw: (id) => (agents.has(id) ? { fullText: 'full ' + id } : null),
     listAgents: () => [...agents.values()],
     getAgent: (id) => agents.get(id) || null,
-    createAgent: (cwd, prompt, title, folder) => { calls.push(['create', cwd, prompt, title, ...(folder ? [folder] : [])]); return 7; },
+    createAgent: (cwd, prompt, title, folder, remote) => { calls.push(['create', cwd, prompt, title, ...(folder ? [folder] : []), ...(remote ? ['remote'] : [])]); return 7; },
     send: (id, text, intoDialog) => calls.push(['send', id, text, intoDialog]),
     keys: (id, data) => calls.push(['keys', id, data]),
     interrupt: (id) => calls.push(['interrupt', id]),
@@ -69,6 +69,14 @@ test('agent_create passes an optional title through, trimmed', async () => {
   await api.call('agent_create', { cwd: 'C:/Work' });
   assert.deepStrictEqual(host.calls, [['create', 'C:/Work', '/ultra-fix-bug x', 'Bug 123abc'], ['create', 'C:/Work', '', '']]);
   await assert.rejects(api.call('agent_create', { cwd: 'C:/Work', title: 5 }), { status: 400 });
+});
+
+test('agent_create passes an optional remote flag through, only when true', async () => {
+  const host = fakeHost(); const api = createApi(host);
+  await api.call('agent_create', { cwd: 'C:/Work', remote: true });
+  await api.call('agent_create', { cwd: 'C:/Work', remote: false });
+  assert.deepStrictEqual(host.calls, [['create', 'C:/Work', '', '', 'remote'], ['create', 'C:/Work', '', '']]);
+  await assert.rejects(api.call('agent_create', { cwd: 'C:/Work', remote: 'yes' }), { status: 400 });
 });
 
 test('agent_to_feature converts, or only plans with dryRun, and needs a name to convert', async () => {
@@ -355,4 +363,26 @@ test('feature_remove hands the worktree, branch, folder and PR wait to the host'
   assert.deepStrictEqual(await api.call('feature_remove', { path: 'C:/w/fix-a', deleteBranch: true, deleteFolder: true, defer: { pr: '12', slug: 'o/r' } }), { removed: true, folder: 'after-merge' });
   assert.deepStrictEqual(got, { path: 'C:/w/fix-a', deleteBranch: true, deleteFolder: true, defer: { pr: 12, slug: 'o/r' } });
   await assert.rejects(api.call('feature_remove', {}), { status: 400 });
+});
+
+test('cloud chats: start, list, teleport and remove go through the host; cloud events are public', async () => {
+  const chats = [{ id: 'cl_1', cwd: 'C:/r', status: 'launching' }, { id: 'cl_2', cwd: 'C:/r', status: 'launched' }];
+  const h = fakeHost({
+    cloudStart: async (cwd, prompt, title) => { h.calls.push(['cloudStart', cwd, prompt, title]); return { cloud: chats[0], github: false, warning: 'no GitHub origin' }; },
+    cloudList: () => ({ cloudChats: chats }),
+    cloudTeleport: (id) => { h.calls.push(['teleport', id]); return { agentId: 9, cloud: chats[1] }; },
+    cloudRemove: (id) => { h.calls.push(['remove', id]); return { ok: true }; },
+  }), api = createApi(h);
+  const r = await api.call('cloud_start', { cwd: 'C:/r', prompt: '  fix it  ', title: ' T ' });
+  assert.strictEqual(r.warning, 'no GitHub origin');
+  assert.deepStrictEqual(h.calls[0], ['cloudStart', 'C:/r', 'fix it', 'T']);
+  await assert.rejects(api.call('cloud_start', { cwd: 'C:/r', prompt: '   ' }), { status: 400 });
+  await assert.rejects(api.call('cloud_start', { cwd: 'C:/r' }), { status: 400 });
+  assert.strictEqual((await api.call('cloud_list', {})).cloudChats.length, 2);
+  await assert.rejects(api.call('cloud_teleport', { cloudId: 'nope' }), { status: 404 });
+  await assert.rejects(api.call('cloud_teleport', { cloudId: 'cl_1' }), { status: 409 }); // not launched yet
+  assert.strictEqual((await api.call('cloud_teleport', { cloudId: 'cl_2' })).agentId, 9);
+  assert.deepStrictEqual(await api.call('cloud_remove', { cloudId: 'cl_2' }), { ok: true });
+  assert.deepStrictEqual(toEvent({ type: 'cloudAgent', cloudId: 'cl_2', cloud: { status: 'launched' } }), { type: 'cloud.agent', cloudId: 'cl_2', cloud: { status: 'launched' } });
+  assert.deepStrictEqual(toEvent({ type: 'cloudAgentRemoved', cloudId: 'cl_2' }), { type: 'cloud.removed', cloudId: 'cl_2' });
 });

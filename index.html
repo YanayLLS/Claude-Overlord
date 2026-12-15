@@ -1072,6 +1072,35 @@ button:focus-visible { outline-offset:0; }
 }
 .prompt-input::placeholder { color:var(--dim); }
 .prompt-input:focus { border-color:var(--accent); box-shadow:0 0 0 2px rgba(137,180,250,.15); }
+.prompt-chips { position:relative; display:flex; align-items:center; gap:6px; margin-top:8px; }
+.pchip { display:inline-flex; align-items:center; gap:6px; max-width:60%; background:transparent; border:0; color:var(--text); font:inherit; font-size:12px; padding:4px 8px; border-radius:6px; cursor:pointer; }
+.pchip:hover, .pchip.open { background:var(--surface0); }
+.pchip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pchip.static { cursor:default; color:var(--dim); } .pchip.static:hover { background:transparent; }
+.pchip svg { flex:none; width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.pchip .chev { width:11px; height:11px; opacity:.7; }
+.runs-pop { display:none; position:absolute; left:0; top:calc(100% + 4px); z-index:5; min-width:210px; background:var(--bg3); border:1px solid var(--border-hi); box-shadow:0 4px 16px rgba(0,0,0,.35); border-radius:8px; padding:4px; }
+.runs-pop.open { display:block; }
+.runs-pop .rp-h { padding:5px 8px 3px; font-size:11px; font-weight:600; color:var(--dim); }
+.runs-pop button { display:flex; align-items:center; gap:8px; width:100%; background:transparent; border:0; color:var(--text); font:inherit; font-size:12px; padding:6px 8px; border-radius:5px; cursor:pointer; text-align:left; }
+.runs-pop button:hover { background:var(--surface0); }
+.runs-pop button svg { flex:none; width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.runs-pop button .rp-l { flex:1; }
+.runs-pop button .rp-ck { visibility:hidden; color:var(--accent); }
+.runs-pop button.on .rp-ck { visibility:visible; }
+.prompt-warn { display:none; margin-top:8px; font-size:11px; color:var(--peach, #f6c177); }
+.cloud-card { margin:2px 6px; padding:6px 8px; border:1px dashed var(--border-hi, var(--border)); border-radius:6px; font-size:12px; color:var(--text); }
+.cloud-card .cc-top { display:flex; align-items:center; gap:6px; }
+.cloud-card .cc-badge { font-size:9px; letter-spacing:.4px; text-transform:uppercase; padding:1px 5px; border-radius:4px; background:var(--accent); color:var(--shadow); font-weight:700; }
+.cloud-card .cc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cloud-card .cc-status { font-size:10px; color:var(--dim); }
+.cloud-card.failed .cc-status { color:#eb6f8e; }
+.cloud-card .cc-row { display:flex; align-items:center; gap:6px; margin-top:4px; font-size:11px; }
+.cloud-card .cc-link { color:var(--accent); cursor:pointer; text-decoration:underline; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.cloud-card .cc-btn { background:transparent; border:1px solid var(--border); color:var(--text); border-radius:4px; font:inherit; font-size:10px; padding:1px 7px; cursor:pointer; }
+.cloud-card .cc-btn:hover { background:var(--surface0); }
+.cloud-card .cc-x { margin-left:auto; background:transparent; border:0; color:var(--dim); cursor:pointer; font-size:14px; line-height:1; }
+.cloud-card .cc-err { margin-top:3px; font-size:10px; color:#eb6f8e; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .prompt-actions { display:flex; gap:8px; margin-top:12px; justify-content:flex-end; }
 .prompt-actions button {
   font-family:inherit; font-size:12px; padding:6px 16px; cursor:pointer;
@@ -1568,10 +1597,20 @@ button:focus-visible { outline-offset:0; }
     </div>
   </div>
   <div id="prompt-overlay" onclick="closePromptOverlay()">
-    <div class="prompt-modal" onclick="event.stopPropagation()">
+    <div class="prompt-modal" onclick="event.stopPropagation(); if (!event.target.closest('#prompt-chips')) toggleRunsPop(false)">
       <h3>New Agent</h3>
-      <div class="prompt-path" id="prompt-cwd"></div>
       <textarea class="prompt-input" id="prompt-input" rows="3" placeholder="What should this agent work on? (Enter to start, leave empty for interactive)"></textarea>
+      <div class="prompt-chips" id="prompt-chips" onclick="event.stopPropagation()">
+        <span class="pchip static" id="prompt-cwd-chip" title=""><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2 2 2 0 0 0 2 2h13"/></svg><span id="prompt-cwd"></span></span>
+        <button type="button" class="pchip" id="runs-chip" aria-haspopup="menu" aria-expanded="false" onclick="toggleRunsPop()" title="Where the next chat runs. Local follows Settings > Remote control; Cloud runs in Claude's cloud on a GitHub clone of the repo."><span id="runs-label">Local</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div class="runs-pop" id="runs-pop" role="menu">
+          <div class="rp-h">Runs on</div>
+          <button type="button" role="menuitemradio" data-mode="local" onclick="setPromptMode('local')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 20h20"/></svg><span class="rp-l">Local</span><svg class="rp-ck" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+          <button type="button" role="menuitemradio" data-mode="cloud" onclick="setPromptMode('cloud')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 10.5 3.75 3.75 0 0 1 17.25 18z"/></svg><span class="rp-l">Cloud</span><svg class="rp-ck" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+          <button type="button" role="menuitemradio" data-mode="remote" onclick="setPromptMode('remote')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 15h4"/></svg><span class="rp-l">Remote control</span><svg class="rp-ck" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></button>
+        </div>
+      </div>
+      <div class="prompt-warn" id="prompt-warn"></div>
       <div class="prompt-actions">
         <button onclick="closePromptOverlay()">Cancel</button>
         <button class="btn-go" onclick="submitPrompt()">Start</button>
@@ -2823,11 +2862,53 @@ function duplicateAgent(id) {
   _promptFolder = folderOf(agentFolders[a.cwd], folderKey(a))?.id || null; // the copy goes in the same folder
 }
 let _promptFolder = null;
+// ── Cloud chats: the new-chat dialog's Local/Cloud toggle and the cloud cards in each project ──
+let _promptMode = 'local', cloudChats = []; // _promptMode is the last "Runs on" choice (local | cloud | remote), kept in settings.promptMode
+const RUNS_LABEL = { local: 'Local', cloud: 'Cloud', remote: 'Remote control' };
+const RUNS_ICON = { local: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 20h20"/>', cloud: '<path d="M7 18a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 10.5 3.75 3.75 0 0 1 17.25 18z"/>', remote: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 15h4"/>' };
+function toggleRunsPop(force) {
+  const pop = document.getElementById('runs-pop'), chip = document.getElementById('runs-chip');
+  const open = force === undefined ? !pop.classList.contains('open') : force;
+  pop.classList.toggle('open', open); chip.classList.toggle('open', open); chip.setAttribute('aria-expanded', open);
+}
+function paintPromptMode() {
+  const m = _promptMode;
+  document.querySelectorAll('#runs-pop button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  document.getElementById('runs-label').textContent = RUNS_LABEL[m];
+  const chip = document.getElementById('runs-chip');
+  chip.querySelector('svg:not(.chev)')?.remove();
+  chip.insertAdjacentHTML('afterbegin', `<svg viewBox="0 0 24 24" aria-hidden="true">${RUNS_ICON[m]}</svg>`);
+  document.getElementById('prompt-input').placeholder = m === 'cloud' ? 'What should the cloud session do? (Enter to start; a prompt is required)' : 'What should this agent work on? (Enter to start, leave empty for interactive)';
+}
+function setPromptMode(m) {
+  _promptMode = m;
+  paintPromptMode(); toggleRunsPop(false);
+  api.send({ type: 'saveSettings', settings: { promptMode: m } });
+  const warn = document.getElementById('prompt-warn'); warn.style.display = 'none';
+  if (m === 'cloud' && pendingCwd) api.send({ type: 'cloudRepoCheck', cwd: pendingCwd });
+  document.getElementById('prompt-input').focus();
+}
+function onCloudRepoCheck(msg) {
+  if (_promptMode !== 'cloud' || msg.cwd !== pendingCwd) return;
+  const warn = document.getElementById('prompt-warn');
+  warn.textContent = msg.github ? '' : (msg.remote ? 'This folder\'s origin is not on GitHub (' + msg.remote + '). The cloud session runs on a GitHub clone and may fail to start. You can still launch.' : 'This folder has no GitHub origin remote. The cloud session runs on a GitHub clone and may fail to start. You can still launch.');
+  warn.style.display = msg.github ? 'none' : 'block';
+}
+const CLOUD_STATUS = { launching: 'Launching\u2026', launched: 'Launched', failed: 'Failed' };
+function cloudCardHtml(c) {
+  const id = escAttr(c.id), url = c.url ? escAttr(c.url) : '';
+  return `<div class="cloud-card ${escAttr(c.status)}" data-cloud="${id}"><div class="cc-top"><span class="cc-badge" title="Runs in Claude's cloud">&#x2601; Cloud</span><span class="cc-title" title="${escAttr(c.prompt || '')}">${esc(c.title)}</span><span class="cc-status">${CLOUD_STATUS[c.status] || esc(c.status)}${c.teleportedAt ? ' \u00b7 teleported' : ''}</span><button class="cc-x" onclick="event.stopPropagation();api.send({type:'removeCloudChat',id:'${id}'})" title="Remove this card (the cloud session is left alone)">&times;</button></div>`
+    + (url ? `<div class="cc-row"><a class="cc-link" onclick="event.stopPropagation();openLink('${url}')" title="Open ${url}">${esc(c.url.replace(/^https:\/\//, ''))}</a><button class="cc-btn" onclick="event.stopPropagation();api.send({type:'teleportCloudChat',id:'${id}'})" title="Continue this session locally: runs claude --teleport in this folder">Teleport to local</button></div>` : '')
+    + (c.status === 'failed' && c.error ? `<div class="cc-err" title="${escAttr(c.error)}">${esc(c.error)}</div>` : '') + `</div>`;
+}
 function showPromptOverlay(cwd, prefill) {
   _promptFolder = null;
+  document.getElementById('prompt-warn').style.display = 'none'; toggleRunsPop(false); paintPromptMode();
   if (_promptCloseTimer) { clearTimeout(_promptCloseTimer); _promptCloseTimer = null; }
   pendingCwd = cwd;
-  document.getElementById('prompt-cwd').textContent = cwd;
+  document.getElementById('prompt-cwd').textContent = String(cwd).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd;
+  document.getElementById('prompt-cwd-chip').title = cwd;
+  if (_promptMode === 'cloud') api.send({ type: 'cloudRepoCheck', cwd });
   const input = document.getElementById('prompt-input');
   input.value = prefill || '';
   const el = document.getElementById('prompt-overlay');
@@ -2848,8 +2929,14 @@ function closePromptOverlay() {
 function submitPrompt() {
   if (!pendingCwd) return;
   const prompt = document.getElementById('prompt-input').value.trim();
+  if (_promptMode === 'cloud') {
+    if (!prompt) { const w = document.getElementById('prompt-warn'); w.textContent = 'A cloud chat needs a prompt.'; w.style.display = 'block'; return; }
+    api.send({ type: 'startCloudChat', cwd: pendingCwd, prompt });
+    closePromptOverlay();
+    return;
+  }
   if (_promptFolder) _pendingFolder = { cwd: pendingCwd, fid: _promptFolder, at: Date.now() };
-  api.send({ type: 'createAgent', cwd: pendingCwd, prompt: prompt || undefined });
+  api.send({ type: 'createAgent', cwd: pendingCwd, prompt: prompt || undefined, remote: _promptMode === 'remote' || undefined });
   closePromptOverlay();
 }
 
@@ -3497,6 +3584,7 @@ for (const ev of ['pointerup', 'pointercancel', 'dragend', 'blur']) window.addEv
   _listPressed = false;
   if (_renderHeld) { _renderHeld = false; setTimeout(scheduleRender); } // after the click handler runs
 });
+const cloudCore_match = (c) => (c.title + ' ' + (c.prompt || '')).toLowerCase().includes(filterText.toLowerCase());
 function render() {
   syncClaudeChat();
   if (_dragId != null || _dragFolder != null || _dragTop != null) return; // never rebuild the list mid-drag — it cancels native drag-and-drop
@@ -3528,6 +3616,7 @@ function render() {
     if (!groups.has(cwd)) groups.set(cwd, []);
     groups.get(cwd).push([id, a]);
   }
+  for (const c of cloudChats) if (!groups.has(c.cwd) && !goneWorktree(c.cwd)) groups.set(c.cwd, []); // a cloud chat keeps its project on the list
   for (const cwd of [...groups.keys()]) if (goneWorktree(cwd)) groups.delete(cwd); // a removed feature: only archived agents were left
 
   // Header badges
@@ -3670,6 +3759,7 @@ function render() {
       html += `<button type="button" class="quiet-row${open ? ' open' : ''}" onclick="event.stopPropagation();toggleQuiet('${safeCwd}')" aria-expanded="${open}"><span class="group-chevron">&#x25BC;</span>${quiet.length} quiet</button>`;
       if (open) html += quiet.map(rowHtml).join('');
     } else html += split.loose.map(rowHtml).join('');
+    html += cloudChats.filter(c => c.cwd === cwd && (!filterText || cloudCore_match(c))).map(cloudCardHtml).join('');
 
     html += `</div></div>`;
   }
@@ -5053,6 +5143,8 @@ function handleAgentMsg(msg) {
     case 'focused': selectedId = msg.id; scheduleRender(); break;
     case 'claudeChat': document.getElementById('term').classList.toggle('cc', !!msg.ok && msg.id === selectedId); break;
     case 'focusFromNotification': focusAgent(msg.id); break;
+    case 'cloudRepoCheck': onCloudRepoCheck(msg); break;
+    case 'cloudAgent': case 'cloudAgentRemoved': break; // the cards follow the settings message; these feed the local API's events
     case 'settings': applySettings(msg.settings); renderBookmarks(msg.settings.bookmarks || []); break;
     case 'toast': showToast(msg.text + (msg.redo ? ' · Redo' : ''), msg.redo ? () => api.send({ type: 'undoTurn', cwd: msg.redo.cwd, edits: msg.redo.edits }) : undefined); break; // Undo this turn: Redo on the toast
     case 'setupState': onSetupState(msg); break;
@@ -5807,6 +5899,7 @@ const DONE_CONFIRM_MS = 3000;
 let planBudget = 100;
 
 function applySettings(s) {
+  if (Array.isArray(s.cloudAgents) || cloudChats.length) { const next = (s.cloudAgents || []).map(c => ({ ...c, title: (c.title || c.prompt || 'Cloud chat').replace(/\s+/g, ' ').trim().slice(0, 80) })); if (JSON.stringify(next) !== JSON.stringify(cloudChats)) { cloudChats = next; scheduleRender(); } }
   if (Array.isArray(s.agentPrefixes)) { _prefixes = s.agentPrefixes; _prefixDefault = s.agentPrefixDefault || ''; }
   else { try { const old = JSON.parse(localStorage.getItem('agentPrefixes') || '[]'); if (old.length) { savePrefixes(old); setDefaultPrefix(localStorage.getItem('agentPrefixDefault') || ''); } } catch {} } // one-time move off localStorage
   if (s.theme) setTheme(s.theme, false);
@@ -5825,6 +5918,7 @@ function applySettings(s) {
   if (s.englishOnFocus !== undefined) document.getElementById('chk-english-focus').checked = s.englishOnFocus;
   if (s.cpuSaving !== undefined) document.getElementById('chk-cpu-saving').checked = s.cpuSaving;
   document.getElementById('chk-agent-chain-limit').checked = s.agentChainLimit !== false;
+  if (RUNS_LABEL[s.promptMode] && s.promptMode !== _promptMode) { _promptMode = s.promptMode; paintPromptMode(); }
   if (s.dictationHasKey !== undefined) { document.getElementById('inp-dict-key').placeholder = s.dictationHasKey ? 'Cloud key saved · paste a new one to replace it' : 'This computer · paste an OpenAI or Groq key for cloud'; document.getElementById('dict-local-btn').style.display = s.dictationHasKey ? '' : 'none'; }
   if (s.notifications !== undefined) {
     notificationsEnabled = s.notifications;

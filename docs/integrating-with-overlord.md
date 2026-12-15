@@ -52,13 +52,14 @@ Over MCP, a failed call returns `isError: true` with the message as its text.
 |---|---|
 | What can this Overlord do | `overlord_capabilities`, `overlord_info` |
 | See agents | `agents_list` (`includeArchived?`), `agent_get` (`agentId`) |
-| Start an agent | `agent_create` (`cwd`: an absolute path to an existing folder, `prompt?`, `title?`: the chat name, shown from the start and never replaced by automatic naming; the user can still rename it, `folder?`: the sidebar folder it goes in, by name, made when missing). Returns `{ agentId }`. |
+| Start an agent | `agent_create` (`cwd`: an absolute path to an existing folder, `prompt?`, `title?`: the chat name, shown from the start and never replaced by automatic naming; the user can still rename it, `folder?`: the sidebar folder it goes in, by name, made when missing, `remote?`: true makes this chat remote-controllable from the Claude app / claude.ai/code even when the Remote Control setting is off). Returns `{ agentId }`. |
 | Fire and forget a prompt | `agent_send` (`agentId`, `text`). It's queued until the agent is at its prompt. |
 | Prompt and wait for the answer | `agent_ask` (`agentId`, `text`, `timeoutSec?` default 600, max 3600) |
 | Read history | `agent_transcript` (`agentId`, `limit?`), `agent_screen` (`agentId`, `chars?`), which is the terminal as text |
 | Unblock an agent | `permission_answer` (`decision`: `allow` \| `allow_always` \| `deny`, or `option` 1–9), `question_answer` (`options`: one 1-based number per question, or `text`) |
 | Low-level control | `agent_keys` (raw keys: `"\r"` Enter, `"\u001b"` Esc, `"\u001b[B"` down arrow), `agent_interrupt` (Esc: stops the turn and drops queued sends) |
 | Lifecycle | `agent_archive`, `agent_unarchive`, `agent_close`, `agent_wake` (resume a sleeping agent), `agent_focus` (show it to the user in the Overlord window) |
+| Cloud chats | `cloud_start` (`cwd`, `prompt`, `title?`): a chat that runs in Claude's cloud (Claude Code on the web), not locally; it is not an agent (no terminal, not in `agents_list`). `cloud_list`: `status` `launching` \| `launched` (`url` is its claude.ai/code link) \| `failed` (`error`); the CLI gives no progress, so there is no running or done. `cloud_teleport` (`cloudId`): brings a launched one to a local agent. `cloud_remove` (`cloudId`) drops the card. Events `cloud.agent` (`cloudId`, `cloud`) and `cloud.removed`. The folder needs a GitHub `origin`; without one `cloud_start` returns a `warning` but still launches |
 | Peer chat (people and their Overlords on the LAN) | `chat_list`, `chat_read` (`peer` or `group`, `limit?`), `chat_send` (`peer` or `group`, `text`) |
 | Features | `agent_to_feature` (`agentId`, `name`, `dryRun?`): an idle agent becomes a feature, its uncommitted work and conversation moved into new worktrees; `dryRun` lists what would move |
 | Features | `feature_from_worktree` (`path`, `name`): an existing worktree becomes a feature as-is, with its own port and dev server; `feature_remove` (`path`) removes one as its Remove button does |
