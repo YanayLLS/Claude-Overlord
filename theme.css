@@ -956,3 +956,36 @@ body:not(.world-on) #world-raids { display: none; } /* raids are part of the Wor
 .api-scope .ic { fill: none; stroke: currentColor; stroke-width: 2; }
 .pick-list:empty { display: none; }
 #clickup-bases:empty { display: none; }
+
+/* ── Feature card: repos are quiet lines, not cards. A repo with agents = its line + them; the rest share one strip of chips ── */
+.feature { margin: 0 0 8px; }
+.feature-header { padding: 5px 8px; gap: 6px; }
+.feature-name { font-size: 12.5px; letter-spacing: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feature-body { padding: 0 6px 6px; }
+body:not(.world-mode) .feature .group { margin: 0 0 2px 6px; background: none; border: none; }
+body:not(.world-mode) .feature .group > .group-header { height: 26px; box-sizing: border-box; padding: 0 2px 0 4px; gap: 6px; box-shadow: none; }
+body:not(.world-mode) .feature .group > .group-header.drop-into { box-shadow: inset 0 0 0 1px var(--accent); }
+body:not(.world-mode) .feature .group-name { font-size: 12px; color: var(--subtext); }
+body:not(.world-mode) .feature .group-count, body:not(.world-mode) .feature .agent-word { display: none; }
+body:not(.world-mode) .feature .group.collapsed .group-count { display: inline; }
+body:not(.world-mode) .feature .agents { margin-left: 10px; padding: 0 0 2px 4px; }
+.feature .server-badge { height: 20px; padding: 0 7px; }
+.feature .srv-host { display: none; }
+body:not(.world-mode) .feature .group-info { flex: 0 1 auto; }
+body:not(.world-mode) .feature .group-header > .group-menu-wrap { margin-left: auto; }
+/* + stays; ★ ▾ ⋮ come with the pointer or the keyboard, in space already kept for them */
+body:not(.world-mode) .feature .split-btn button { height: 20px; padding: 0 6px; border-color: transparent; background: none; }
+body:not(.world-mode) .feature .split-btn button:hover { background: var(--accent); }
+body:not(.world-mode) .feature .split-btn .agent-main > button:first-child { order: 1; border-radius: var(--r-sm); font-size: 15px; line-height: 1; }
+body:not(.world-mode) .feature .group .group-menu-btn, body:not(.world-mode) .feature .split-btn :is(.fav-star, .split-chev) { opacity: 0; border-radius: var(--r-sm); }
+body:not(.world-mode) .feature .group-header:is(:hover, :focus-within) :is(.group-menu-btn, .fav-star, .split-chev), body:not(.world-mode) .feature .group-menu-wrap:has(.open) .group-menu-btn { opacity: 1; }
+.repo-strip { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 0 10px; }
+.repo-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; max-width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--r-sm); }
+.repo-chip:hover { border-color: var(--border-hi); }
+.repo-chip .group-menu-wrap { min-width: 0; display: flex; }
+.repo-chip :is(.rc-name, .rc-add) { height: 20px; font: inherit; font-size: 11px; color: var(--dim); background: none; border: none; border-radius: var(--r-sm); cursor: pointer; }
+.repo-chip .rc-name { padding: 0 2px 0 7px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-chip .rc-add { padding: 0 6px; font-size: 14px; line-height: 1; }
+.repo-chip .rc-name:hover { color: var(--text); }
+.repo-chip .rc-add:hover { color: var(--on-accent); background: var(--accent); }
+.repo-chip .server-badge { height: 18px; padding: 0 4px; border: none; background: none; }

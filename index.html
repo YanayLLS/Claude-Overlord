@@ -2113,12 +2113,12 @@ function featureHeaderHtml(name, ask) {
   const collapsed = collapsedGroups.has(key);
   const runningCount = members.filter(w => wtRunning.has(w.path)).length;
   const shown = members.filter(w => !hiddenInFeature.has(w.path)).length;
-  const summary = `${shown} repo${shown !== 1 ? 's' : ''}${runningCount ? ` · ${runningCount} running` : ''}`;
+  const summary = `${shown} repo${shown !== 1 ? 's' : ''}${runningCount ? ` · ${runningCount} running` : ''}`; // open, the rows and chips below say it
   return `<div class="feature${collapsed ? ' collapsed' : ''}${collapsed && ask ? ' asks' : ''}" data-top="${escAttr(key)}" ${TOP_DND}><div class="feature-header" draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()" onclick="toggleGroup('${escAttr(key)}')">
     <span class="group-chevron">&#x25BC;</span>
     <span class="feature-icon">&#x2726;</span>
     <span class="feature-name">${esc(name)}</span>
-    <span class="feature-summary">${esc(summary)}</span>
+    ${collapsed ? `<span class="feature-summary">${esc(summary)}</span>` : ''}
     ${featureSafeChip(name)}
     <div class="group-menu-wrap">
       <button class="group-menu-btn" onclick="event.stopPropagation();toggleGroupMenu(this)" title="Feature actions">&#x22EE;</button>
@@ -2126,10 +2126,25 @@ function featureHeaderHtml(name, ask) {
     </div>
   </div><div class="feature-body">`;
 }
+// A feature's repo with no agents: a chip in the strip under the ones that have some. The name opens its menu, + starts an agent.
+function repoChipHtml(cwd, q, wt, running, badges, archived) {
+  const name = pathLabel(wt.repo), fav = defaultPrefix();
+  const items = [
+    { icon: 'plus', label: 'New agent', on: `addAgent('${q}')` },
+    fav && { icon: 'plus', label: 'New agent', sub: esc(fav), on: `addAgentWithPrefix('${q}',defaultPrefix())` },
+    '-',
+    ...groupMenuItems(cwd, q, wt, running, archived, 0),
+  ];
+  return `<div class="repo-chip" data-cwd="${escAttr(cwd)}"><div class="group-menu-wrap">
+      <button class="rc-name" onclick="event.stopPropagation();toggleGroupMenu(this)" title="${escAttr(cwd)}">${esc(name)}</button>
+      <div class="group-dropdown" data-menu="${escAttr(cwd)}">${ddItems(items)}</div>
+    </div>${badges}<button class="rc-add" onclick="event.stopPropagation();addAgent('${q}')" title="New agent in ${escAttr(name)}" aria-label="New agent in ${escAttr(name)}">+</button></div>`;
+}
 // ── Card ⋮ menus: an icon per row, sections split by a rule, what the card's state calls for first ──
 const DD_ICON = {
   retry: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
   play: '<path d="M7 4v16l13-8z"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
   pr: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4"/><path d="m13 3-2 3 2 3"/>',
   folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -2155,6 +2170,7 @@ function ddItems(items) {
   }
   return rows.join('');
 }
+const wtUrlOf = (w) => fillPort(projects[w.repo] && projects[w.repo].urlTemplate, w.port);
 function groupMenuItems(cwd, q, wt, running, archived, doneCount, solo = false) {
   const ready = wt && wt.status !== 'setup' && wt.status !== 'failed';
   return [
@@ -2164,6 +2180,7 @@ function groupMenuItems(cwd, q, wt, running, archived, doneCount, solo = false) 
     ready && running && { icon: 'stop', label: 'Stop server', on: `send({type:'stopDevServer',path:'${q}'})` },
     wt && !solo && { icon: 'pr', label: 'Create PR', sub: `&#x2192; ${esc(wt.base)}`, on: `send({type:'createPr',path:'${q}'})` },
     '-',
+    ready && !running && wt.port && { icon: 'open', label: 'Open :' + wt.port, on: `openLink('${escAttr(wtUrlOf(wt))}')` },
     { icon: 'folder', label: 'Open folder', on: `openFolder('${q}')` },
     wt && wt.status === 'failed' && { icon: 'log', label: 'Setup log', on: `send({type:'openSetupLog',path:'${q}'})` },
     wt && wt.status !== 'setup' && wt.status !== 'failed' && { icon: 'log', label: 'Server log', on: `send({type:'openServerLog',path:'${q}'})` },
@@ -3652,11 +3669,12 @@ function render() {
     return b.cwds.map(cwd => ({ cwd, feature: b.feature }));
   });
 
-  let html = '', filterMatches = 0, curFeature = null;
+  let html = '', filterMatches = 0, curFeature = null, chips = '';
+  const endFeature = () => { html += (chips ? `<div class="repo-strip">${chips}</div>` : '') + `</div></div>`; chips = ''; };
   for (const { cwd, feature, solo } of orderedCwds) {
     const items = groups.get(cwd);
     if (feature !== curFeature) {
-      if (curFeature !== null) html += `</div></div>`;   // close previous feature body + wrapper
+      if (curFeature !== null) endFeature();
       curFeature = feature;
       if (feature !== null) html += featureHeaderHtml(feature, orderedCwds.some(o => o.feature === feature && groups.get(o.cwd).some(([, a]) => needsAnswer(a))));
     }
@@ -3690,16 +3708,23 @@ function render() {
       : `<span class="group-name">${esc(pathLabel(cwd))}</span><span class="group-path">${esc(cwd)}</span>`;
     const wtStatus = wtEntry && wtEntry.status === 'setup' ? `<span class="wt-state setup" title="Installing dependencies">Setting up…</span>`
       : wtEntry && wtEntry.status === 'failed' ? `<button class="wt-state failed" onclick="event.stopPropagation();send({type:'openSetupLog',path:'${safeCwd}'})" title="Dependency install failed — open log">${esc(wtEntry.setupError || 'Setup failed')}</button>` : '';
-    const wtUrl = wtEntry ? fillPort(projects[wtEntry.repo] && projects[wtEntry.repo].urlTemplate, wtEntry.port) : '';
+    const wtUrl = wtEntry ? wtUrlOf(wtEntry) : '';
     // When the proxy is on and this server is up, prefer the clean hostname.
     const wtServerBadge = wtEntry && running
       ? `<div class="group-servers"><a class="server-badge running" onclick="event.stopPropagation();openLink('${escAttr(running.url)}')" title="Open ${escAttr(running.url)}">${(() => { const m = /^(?:https?:\/\/)?([^:/]+)(:\d+)?/.exec(running.url) || []; return m[2] ? `<span><span class="srv-host">${esc(m[1])}</span>${esc(m[2])}</span>` : esc(running.url.replace(/^https?:\/\//, '')); })()}<span class="server-menu-btn">&#x2197;</span></a></div>`
-      : (wtEntry && wtEntry.status !== 'failed' && wtEntry.status !== 'setup' ? `<a class="wt-port" onclick="event.stopPropagation();openLink('${escAttr(wtUrl)}')" title="Open ${escAttr(wtUrl)}">:${wtEntry.port} &#x2197;</a>` : '');
+      : (wtEntry && feature === null && wtEntry.status !== 'failed' && wtEntry.status !== 'setup' ? `<a class="wt-port" onclick="event.stopPropagation();openLink('${escAttr(wtUrl)}')" title="Open ${escAttr(wtUrl)}">:${wtEntry.port} &#x2197;</a>` : '');
+    // Inside a feature its header already says "✓ in dev" once every repo is: a repo repeats its state only when it isn't.
+    const safe = wtStat.get(cwd);
+    const safeChip = solo ? featureSafeChip(solo) : !wtEntry || (feature !== null && safe && safe.level === 'merged') ? '' : wtSafeChip(safe, wtEntry.base || 'dev', cwd);
+    if (feature !== null && !items.length && !(agentFolders[cwd] || []).length && !cloudChats.some(c => c.cwd === cwd)) {
+      chips += repoChipHtml(cwd, safeCwd, wtEntry, running, wtStatus + safeChip + wtServerBadge, archivedCounts.get(cwd));
+      continue;
+    }
     html += `<div class="group${isCollapsed ? ' collapsed' : ''}${isCollapsed && items.some(([, a]) => needsAnswer(a)) ? ' asks' : ''}${wtEntry ? ' is-worktree' : ''}" data-cwd="${escAttr(cwd)}"${feature === null ? ` data-top="${escAttr(solo ? 'feature:' + solo : cwd)}" ${TOP_DND}` : ''}><div class="group-header"${feature === null ? ' draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()"' : ''}${_prefixes.length && cwd === hotkeyCwd() ? ' hot' : ''}" onclick="toggleGroup('${safeCwd}')" ondragover="onGroupDragOver(event,'${safeCwd}')" ondragleave="this.classList.remove('drop-into')" ondrop="onGroupDrop(event,'${safeCwd}')" ${_prefixes.length && cwd === hotkeyCwd() ? 'title="Ctrl+Alt+1–9 starts agents here"' : ''}>
       <span class="group-chevron">&#x25BC;</span>
       <div class="group-info${solo ? ' solo-info' : ''}" title="${escAttr(cwd)}">${nameHtml}<span class="group-count">${items.length}</span></div>
       ${wtStatus}
-      ${wtEntry && !solo ? wtSafeChip(wtStat.get(cwd), wtEntry.base || 'dev', cwd) : solo ? featureSafeChip(solo) : ''}
+      ${safeChip}
       ${wtServerBadge}
       ${serverBadges}
       <div class="group-menu-wrap">
@@ -3763,7 +3788,7 @@ function render() {
 
     html += `</div></div>`;
   }
-  if (curFeature !== null) html += `</div></div>`; // close trailing feature wrapper
+  if (curFeature !== null) endFeature();
   document.getElementById('filter-count').textContent = filterText ? filterMatches + ' of ' + agents.size : '';
   if (filterText && filterMatches === 0) {
     html = '<div class="empty"><div class="empty-title">No matching agents</div><div class="empty-sub">Try a different search term</div></div>';
