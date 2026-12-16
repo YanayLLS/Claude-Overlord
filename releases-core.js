@@ -365,6 +365,16 @@ function manualLeft(cfg, merged, manual, lives) {
 // the check's name, else null
 function checkRunning(err) { const m = String(err || '').match(/Required status check "([^"]+)" is (?:in progress|expected|pending)/i); return m ? m[1] : null; }
 
+// GitHub refused a merge because the PR still needs an approving review (alpha and dev PRs: prod's are the signatures)
+const needsApproval = (err) => /approving review/i.test(String(err || ''));
+// How many people's latest decisive review approves the PR (its author's doesn't count: GitHub won't take it)
+function approvals(reviews, author) {
+  const last = new Map();
+  for (const r of reviews || []) if (r.user && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) last.set(r.user.login.toLowerCase(), r.state);
+  last.delete(String(author || '').toLowerCase());
+  return [...last.values()].filter(s => s === 'APPROVED').length;
+}
+
 // Would a push changing `files` start this workflow? Reads on.push.paths / paths-ignore (GitHub's globs:
 // ** any depth, * within a segment). Unknown shape or no file list → true (assume it deploys).
 // ponytail: line-based YAML read, enough for the usual block or [inline] lists
@@ -498,7 +508,7 @@ function supersedePlan(items, { gradedAt, sources }) {
 const pauseWhen = (iso, now = Date.now()) => new Date(iso).toLocaleString('en-GB', Date.parse(iso) - now > 6 * 864e5
   ? { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
-const api = { supersedePlan, pauseWhen, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, HOLD_MS, holdDeploy, holdActive, activeHolds, deployState, deployJobsState, releasePeriods, deploySkipped, deployTriggered, checkRunning, manualLeft, handRepos, runHas, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, buildTimeline, releaseWaves, versionAtLeast, releaseTargets, releasePlan, firstParentChain, failedDeploys, runState, liveSha, age, commitTitle, DEFAULT_SOURCE, OLD_SOURCE, SAFE_REF_RE, REPO_RE };
+const api = { needsApproval, approvals, supersedePlan, pauseWhen, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, HOLD_MS, holdDeploy, holdActive, activeHolds, deployState, deployJobsState, releasePeriods, deploySkipped, deployTriggered, checkRunning, manualLeft, handRepos, runHas, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, buildTimeline, releaseWaves, versionAtLeast, releaseTargets, releasePlan, firstParentChain, failedDeploys, runState, liveSha, age, commitTitle, DEFAULT_SOURCE, OLD_SOURCE, SAFE_REF_RE, REPO_RE };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ReleasesCore = api;
 })(this);

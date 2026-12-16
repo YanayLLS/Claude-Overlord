@@ -735,6 +735,7 @@
       const who = team.filter(l => !signers.includes(l)).map(l => '@' + l).join(' or ');
       return { phase: `${signers.length}/2 signed`, next: iSigned || !a.isApprover ? `${need} more signature${need === 1 ? '' : 's'} from ${who}` : 'sign it', tone: 'warn', act: !iSigned && a.isApprover ? 'sign' : null };
     }
+    if (open.length && rr && rr.status === 'stopped' && ReleasesCore.needsApproval(rr.detail)) return { phase: 'waiting for an approval', next: 'a teammate approves the PR, then it goes on by itself', tone: 'warn' };
     if (open.length) return { phase: signs ? 'signed, ready' : 'ready', next: 'press Release all', tone: 'ok', act: 'release' };
     if (deploying.length) {
       const left = deploying.map(r => { const d = r.deploy; const el = d.startedAt ? Date.now() - Date.parse(d.startedAt) : 0; return d.typicalMs ? Math.max(0, d.typicalMs - el) : null; }).filter(x => x != null);
@@ -776,6 +777,7 @@
     if (it.s === 'hand-live') return `<span class="rl-item" title="${esc((it.why || 'No commits since its last deploy') + ': not deployed or confirmed in this release')}">no changes · skipped</span>`;
     if (it.s === 'deploying' && it.why) return `<span class="rl-item warn" title="${esc(it.why)}">needs approval</span>`;
     if (it.s === 'failed' && it.why) return `<span class="rl-item bad" title="${esc(it.why)}">deploy failed · ↻ re-run</span>`;
+    if (it.s === 'held' && ReleasesCore.needsApproval(it.why)) return `<span class="rl-item warn" title="${esc(it.why)}">needs approval</span>`;
     if (it.s === 'held') return `<span class="rl-item warn" title="${esc(it.why || '')}">waiting${it.why ? ': ' + esc(it.why.length > 34 ? it.why.slice(0, 34) + '…' : it.why) : ''}</span>`;
     const t = { queued: ['', `wave ${it.wave}`], merging: ['run', 'merging…'], merged: ['ok', 'merged · deploying…'], 'merged-hand': ['ok', 'merged ✓'],
       deploying: ['run', 'deploying…'], deployed: ['ok', 'deployed ✓'], failed: ['bad', 'deploy failed'], held: ['warn', 'waiting'],
@@ -1046,7 +1048,7 @@ Also ships the ${comp.join(', ')} release opened with it, side by side` : ''))}"
     if (man && !man.repos.some(r => !r.mergeSha && !r.closed) && (p.status !== 'done' || /not merged/i.test(p.detail || '') || Date.now() - (p.at || 0) > 10 * 60 * 1000)) return '';
     const e = etaOf(s, p.id);
     const allItems = p.rels ? Object.values(p.rels).flatMap(r => Object.entries(r.items || {}).map(([l, x]) => [l, x, r.id])) : Object.entries(p.items || {}).map(([l, x]) => [l, x, p.id]);
-    const named = allItems.filter(([, x]) => x.s !== 'held'), its = named.map(([, x]) => x);
+    const named = allItems.filter(([, x]) => x.s !== 'held' || ReleasesCore.needsApproval(x.why)), its = named.map(([, x]) => x);
     const doneN = its.filter(x => DONE.has(x.s)).length;
     // a repo mid-deploy counts for how far its deploy is (vs its last good run), not 0 until it's done
     const part = named.reduce((n, [l, x, id]) => { const ei = etaOf(s, id); return n + (DONE.has(x.s) ? 1 : (ei && ei.repos[l] && ei.repos[l].s === 'running' && ei.repos[l].pct) || 0); }, 0);
@@ -1057,6 +1059,7 @@ Also ships the ${comp.join(', ')} release opened with it, side by side` : ''))}"
       : p.status === 'done' ? `Released ✓ <span class="rl-relall-sub">${esc(p.detail || '')}</span>`
       : p.status === 'partial' ? `Partly released <span class="rl-relall-sub">${esc(p.detail || '')}</span>`
       : p.status === 'interrupted' ? `Interrupted: Overlord closed at wave ${esc(p.wave)} of ${esc(p.waves)}`
+      : ReleasesCore.needsApproval(p.detail) && !/failed/.test(p.detail) ? `Waiting for an approval: <b>${esc(allItems.filter(([, x]) => x.s === 'held' && ReleasesCore.needsApproval(x.why)).map(([l]) => l).join(', '))}</b> <span class="rl-relall-sub">· then it goes on by itself</span>`
       : `Stopped: ${p.url ? link(p.url, esc(p.detail || '')) : esc(p.detail || '')} <span class="rl-relall-sub">· next: ${/deploy failed/.test(p.detail || '') ? 'fix or re-run that deploy (its row), then Release all again: it picks up where it stopped' : /signature/.test(p.detail || '') ? 'get the release signed, then Release all' : 'fix what it names, then Release all again: merged repos are skipped'}</span>`;
     const cls = p.running ? 'running' : p.status === 'done' ? 'ok' : 'bad'; // partial = amber, like stopped
     return `<div class="rl-relall ${cls}"><div class="rl-relall-top">`

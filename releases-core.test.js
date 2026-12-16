@@ -492,4 +492,12 @@ assert.strictEqual(age('garbage', now), '');
   assert.deepStrictEqual(plan(rel({ kind: 'rollback' })), [false, []]);
   assert.deepStrictEqual(plan(rel({}, { source: 'fix/login' })), [false, []], 'a custom branch is not in the candidate');
 }
+{
+  const { needsApproval, approvals } = require('./releases-core');
+  assert.ok(needsApproval('At least 1 approving review is required by reviewers with write access. (405)'));
+  assert.ok(!needsApproval('Pull Request is not mergeable (405)'));
+  const rv = (login, state) => ({ user: { login }, state });
+  assert.strictEqual(approvals([rv('bob', 'APPROVED'), rv('bob', 'COMMENTED'), rv('al', 'APPROVED')], 'Al'), 1);
+  assert.strictEqual(approvals([rv('bob', 'APPROVED'), rv('bob', 'CHANGES_REQUESTED')], 'al'), 0);
+}
 console.log('releases-core: all passed');

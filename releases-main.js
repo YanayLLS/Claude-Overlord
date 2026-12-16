@@ -24,7 +24,7 @@ const { runProgress, releaseEtaMs } = require('./deploy-eta');
 const APPROVERS_TEAM = 'release-approvers'; // GitHub team in the config repo's org: who may release + sign prod
 const { execFile } = require('child_process');
 const os = require('os');
-const { releaseTargets, releasePlan, releaseWaves, versionAtLeast, manualLeft, handRepos, runHas, releasePeriods, activeHolds, HOLD_MS, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, pauseWhen, supersedePlan } = require('./releases-core');
+const { releaseTargets, releasePlan, releaseWaves, versionAtLeast, manualLeft, handRepos, runHas, releasePeriods, activeHolds, HOLD_MS, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, pauseWhen, supersedePlan, needsApproval, approvals } = require('./releases-core');
 const { deployState, deployJobsState, deploySkipped, checkRunning, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, commitTitle, firstParentChain, runState, liveSha, SAFE_REF_RE, DEFAULT_SOURCE, OLD_SOURCE } = require('./releases-core');
 
 // Polling cadence (full refresh, deploy runs, sign ping, stray scan) lives in releasePeriods: slower while the modal is closed
@@ -689,6 +689,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
   // the tick must fire every tick, not every other one on timer jitter.
   let lastPingAt = 0, lastStrayAt = 0, lastRefreshAt = Date.now(); // refresh: the startup timeout below does the first
   const tick = setInterval(() => {
+    if (Date.now() >= pausedUntil) checkApprovals().catch(() => {}); // like a running Release all, it goes on with nobody at the PC
     if (limited()) return;
     const now = Date.now(), p = periods(), due = (last, ms) => now - last >= ms - TICK_MS / 2;
     if (due(lastStrayAt, p.stray)) { lastStrayAt = now; scanStray().catch(() => {}); }
@@ -998,14 +999,17 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
   // Signing shows at once (state.signing → the buttons say "Signing…"); the team list is reused when
   // it's fresh — re-reading it cost two GitHub calls before anything happened.
   // lateId: a release that already merged unsigned: approve its merged PRs (a late signature, marked so)
+  // ids: the releases being signed, whose other-env releases (alpha) are read from the shared record: the signer is rarely
+  // the one who opened them, so this machine's run doesn't know those PRs
   // approve the open back-merge PRs of the release I'm signing (not my own: GitHub refuses that, and the other signer covers it)
-  async function approveBackMerges(run, who) {
+  async function approveBackMerges(run, who, ids = []) {
     const me = who.github.toLowerCase(), seen = new Set();
     const items = ((state.history && state.history.items) || []).filter(m => m.status === 'pending');
     const rows = [...((run && run.rows) || []), ...items.flatMap(m => m.repos)];
     // back-merges, and the same release's steps into the other envs (alpha): plain PRs that need one approval
     const prs = [...rows.filter(r => r.backMerge && r.backMerge.number && !r.backMerge.conflict).map(r => ({ repo: r.repo, number: r.backMerge.number })),
-      ...((run && run.rows) || []).filter(r => r.env && r.env !== 'prod' && r.pr && !r.merged && !r.closed).map(r => ({ repo: r.repo, number: r.pr.number }))];
+      ...((run && run.rows) || []).filter(r => r.env && r.env !== 'prod' && r.pr && !r.merged && !r.closed).map(r => ({ repo: r.repo, number: r.pr.number })),
+      ...ids.flatMap(companions).flatMap(m => m.repos).filter(r => r.pr && !r.mergeSha && !r.closed).map(r => ({ repo: r.repo, number: r.pr.number }))];
     for (const { repo, number } of prs) {
       const key = repo + '#' + number;
       if (seen.has(key)) continue;
@@ -1077,7 +1081,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     }));
     // the release's back-merges (prod → dev, for hotfixes) need one approval to merge into dev: the release signature
     // covers them, so Release all can merge them first without anyone approving them by hand
-    if (!lateId) await approveBackMerges(run, who).catch(() => {});
+    if (!lateId) await approveBackMerges(run, who, [...new Set([...targets.values()].map(t => (releaseOf(t.repo, t.number) || {}).id).filter(Boolean))]).catch(() => {});
     // show it right away (my run, my to-sign list), then write it to the manifest: that commit is what
     // the teammates' Overlords see within a sign ping (releasePeriods)
     const key = (t) => t.repo + '#' + t.number;
@@ -1631,6 +1635,46 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const at = Date.parse(m.openedAt);
     return items.filter(x => x.id !== id && (x.env || 'prod') !== 'prod' && x.status === 'pending' && !x.cancelled
       && Math.abs(Date.parse(x.openedAt) - at) < 30 * 60e3);
+  }
+  // A Release all here that stopped because a PR needs an approval: ask the approvers for it (or give it, when I signed
+  // the prod release it was opened with), and go on by itself once it's in. Read from the stopped run, so a restart keeps it.
+  const APPROVAL_POLL_MS = 60 * 1000;
+  const approvalTried = new Map(), approvalAsked = new Set(); // PR → approvals it had at the last try: each new one gets one more go
+  let approvalAt = 0, approvalBusy = false;
+  async function checkApprovals() {
+    const ra = state.releaseAll;
+    if (DEMO || approvalBusy || run || !ra || ra.running || !ra.rels || Date.now() - approvalAt < APPROVAL_POLL_MS || !versionOk()) return;
+    const items = (state.history && state.history.items) || [], waits = [];
+    for (const rel of Object.values(ra.rels)) {
+      const m = rel.status === 'stopped' && rel.id && needsApproval(rel.detail) && items.find(x => x.id === rel.id && x.status === 'pending');
+      if (m) for (const r of m.repos) if (!r.mergeSha && !r.closed && needsApproval((rel.items[r.label] || {}).why)) waits.push({ m, r });
+    }
+    if (!waits.length || !state.approvers || !state.approvers.isApprover) return;
+    approvalBusy = true; approvalAt = Date.now();
+    try {
+      const login = (await whoAmI()).github, meL = String(login).toLowerCase();
+      for (const { m, r } of waits) {
+        const api = `repos/${r.repo}/pulls/${r.pr.number}`, key = r.repo + '#' + r.pr.number;
+        const [p, rv] = await Promise.all([ghJson(['api', api]), ghJson(['api', '-X', 'GET', `${api}/reviews`, '-f', 'per_page=100'])]);
+        if (apiErr(p) || apiErr(rv) || !p.data || p.data.state !== 'open') continue;
+        const author = String(p.data.user.login).toLowerCase();
+        let n = approvals(rv.data, author);
+        if (!n && author !== meL && items.some(x => (x.env || 'prod') === 'prod' && signedRelease(x, login) && Math.abs(Date.parse(x.openedAt) - Date.parse(m.openedAt)) < 30 * 60e3)) {
+          const ok = await ghJson(['api', '-X', 'POST', `${api}/reviews`, '--input', writeTmp({ event: 'APPROVE', commit_id: p.data.head.sha, body: 'Part of a release I signed.' })]);
+          if (!apiErr(ok)) n = 1;
+        }
+        if (n > (approvalTried.get(key) || 0)) {
+          approvalTried.set(key, n);
+          send({ type: 'toast', text: `${r.label} is approved: ${m.env || 'prod'} release ${m.id} goes on` });
+          return void releaseAll(m.id).catch(e => send({ type: 'toast', text: 'Release all failed: ' + (e.message || 'error') }));
+        }
+        if (!n && !approvalAsked.has(key)) {
+          approvalAsked.add(key);
+          const ask = memberLogins().filter(l => ![author, meL].includes(l.toLowerCase()));
+          if (ask.length && !(p.data.requested_reviewers || []).length) await ghJson(['api', '-X', 'POST', `${api}/requested_reviewers`, '--input', writeTmp({ reviewers: ask })]);
+        }
+      }
+    } finally { approvalBusy = false; }
   }
   async function releaseAll(id) {
     // a refusal before the run starts also clears the UI's optimistic "Starting…"
