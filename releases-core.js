@@ -482,11 +482,23 @@ function pauseLiftCheck(cur, seenAt, now = Date.now()) {
   return seenAt && pauseActive(cur, now) && cur.at !== seenAt ? `the pause changed: @${cur.by} paused until ${pauseWhen(cur.until, now)}` : null;
 }
 
+// A new candidate opens its release by itself: which pending prod releases it replaces (close), and whether it may open at all.
+// It replaces an ordinary release opened before this candidate was tested. It waits behind a hotfix, a rollback, a release
+// partly in prod, or one shipping a branch the candidate doesn't hold; a release opened since means the candidate was acted on.
+// Signatures are the caller's to check (they live on GitHub). sources: repo → the branch prod is released from.
+function supersedePlan(items, { gradedAt, sources }) {
+  const prod = (items || []).filter(m => (m.env || 'prod') === 'prod'), no = { open: false, close: [] };
+  if (prod.some(m => Date.parse(m.openedAt || '') > gradedAt && !['abandoned', 'cancelled'].includes(m.status))) return no;
+  const close = prod.filter(m => m.status === 'pending');
+  const replaceable = (m) => (m.kind || 'release') === 'release' && !m.repos.some(r => r.mergeSha) && m.repos.every(r => r.closed || r.source === sources[r.repo]);
+  return close.every(replaceable) ? { open: true, close } : no;
+}
+
 // When a pause ends, as people read it: "Wed 18:00"; over 6 days away the date too ("Tue 8 Dec, 18:00")
 const pauseWhen = (iso, now = Date.now()) => new Date(iso).toLocaleString('en-GB', Date.parse(iso) - now > 6 * 864e5
   ? { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
-const api = { pauseWhen, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, HOLD_MS, holdDeploy, holdActive, activeHolds, deployState, deployJobsState, releasePeriods, deploySkipped, deployTriggered, checkRunning, manualLeft, handRepos, runHas, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, buildTimeline, releaseWaves, versionAtLeast, releaseTargets, releasePlan, firstParentChain, failedDeploys, runState, liveSha, age, commitTitle, DEFAULT_SOURCE, OLD_SOURCE, SAFE_REF_RE, REPO_RE };
+const api = { supersedePlan, pauseWhen, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, HOLD_MS, holdDeploy, holdActive, activeHolds, deployState, deployJobsState, releasePeriods, deploySkipped, deployTriggered, checkRunning, manualLeft, handRepos, runHas, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, buildTimeline, releaseWaves, versionAtLeast, releaseTargets, releasePlan, firstParentChain, failedDeploys, runState, liveSha, age, commitTitle, DEFAULT_SOURCE, OLD_SOURCE, SAFE_REF_RE, REPO_RE };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.ReleasesCore = api;
 })(this);

@@ -475,4 +475,21 @@ assert.strictEqual(age('garbage', now), '');
   assert.strictEqual(pauseLiftCheck(live, undefined, t), null);
   assert.strictEqual(pauseLiftCheck(null, live.at, t), null);
 }
+{
+  // a newer candidate replaces the pending release nobody finished signing, and leaves everything else alone
+  const { supersedePlan } = require('./releases-core');
+  const gradedAt = Date.parse('2026-12-16T01:00:00Z'), old = '2026-12-15T09:00:00Z', sources = { 'o/front': 'dev' };
+  const rel = (o = {}, r = {}) => ({ id: 'r1', status: 'pending', openedAt: old, repos: [{ repo: 'o/front', source: 'dev', pr: { number: 1 }, ...r }], ...o });
+  const plan = (...items) => { const p = supersedePlan(items, { gradedAt, sources }); return [p.open, p.close.map(m => m.id)]; };
+  assert.deepStrictEqual(plan(), [true, []]);
+  assert.deepStrictEqual(plan(rel()), [true, ['r1']]);
+  assert.deepStrictEqual(plan(rel(), rel({ id: 'a1', env: 'alpha' })), [true, ['r1']], 'alpha is never judged on its own');
+  assert.deepStrictEqual(plan(rel({ openedAt: '2026-12-16T05:00:00Z' })), [false, []], 'opened after the candidate was tested: already acted on');
+  assert.deepStrictEqual(plan(rel({ openedAt: '2026-12-16T05:00:00Z', status: 'deployed' })), [false, []]);
+  assert.deepStrictEqual(plan(rel({ openedAt: '2026-12-16T05:00:00Z', status: 'cancelled' })), [true, []]);
+  assert.deepStrictEqual(plan(rel({}, { mergeSha: 'm' }), rel({ id: 'r2' })), [false, []], 'part of it is in prod: finish it');
+  assert.deepStrictEqual(plan(rel({ kind: 'hotfix' })), [false, []]);
+  assert.deepStrictEqual(plan(rel({ kind: 'rollback' })), [false, []]);
+  assert.deepStrictEqual(plan(rel({}, { source: 'fix/login' })), [false, []], 'a custom branch is not in the candidate');
+}
 console.log('releases-core: all passed');

@@ -1,6 +1,6 @@
 {
   "name": "overlord",
-  "version": "1.289.2",
+  "version": "1.290.0",
   "description": "Overlord â€” Claude Agent Manager",
   "main": "main.js",
   "scripts": {

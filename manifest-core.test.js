@@ -55,6 +55,8 @@ assert.strictEqual(rt.status, 'abandoned');
 {
   const two = M.newManifest({ id: 'c', rows });
   const none = M.cancel(two, 'alice');
+  assert.ok(!('reason' in none.cancelled));
+  assert.strictEqual(M.cancel(two, 'alice', Date.now(), 'superseded').cancelled.reason, 'superseded');
   assert.deepStrictEqual([none.status, none.cancelled.by, none.cancelled.never.length], ['cancelled', 'alice', two.repos.length]);
   let half; [half] = M.applyPr(two, two.repos[0].repo, { number: two.repos[0].pr.number, mergeSha: 'm1' });
   const p = M.cancel(half, 'bob');

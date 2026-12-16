@@ -24,7 +24,7 @@ const { runProgress, releaseEtaMs } = require('./deploy-eta');
 const APPROVERS_TEAM = 'release-approvers'; // GitHub team in the config repo's org: who may release + sign prod
 const { execFile } = require('child_process');
 const os = require('os');
-const { releaseTargets, releasePlan, releaseWaves, versionAtLeast, manualLeft, handRepos, runHas, releasePeriods, activeHolds, HOLD_MS, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, pauseWhen } = require('./releases-core');
+const { releaseTargets, releasePlan, releaseWaves, versionAtLeast, manualLeft, handRepos, runHas, releasePeriods, activeHolds, HOLD_MS, pauseActive, pauseDefaultUntil, pauseExempt, pauseRead, pauseWriteCheck, pauseLiftCheck, pauseWhen, supersedePlan } = require('./releases-core');
 const { deployState, deployJobsState, deploySkipped, checkRunning, newDeployFailures, parseSource, validateConfig, requestsFor, buildGrid, commitTitle, firstParentChain, runState, liveSha, SAFE_REF_RE, DEFAULT_SOURCE, OLD_SOURCE } = require('./releases-core');
 
 // Polling cadence (full refresh, deploy runs, sign ping, stray scan) lives in releasePeriods: slower while the modal is closed
@@ -378,10 +378,16 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     }));
     push({ rc: { ...state.rc, plan } }); persist();
   }
-  // A releasable candidate opens its release by itself, once per graded run, on an approver's Overlord, when no release
-  // is pending: the approvers only sign (and the second signature releases). A Hold, or one already live, opens nothing.
-  let rcPauseRetry = null;
+  // A releasable candidate opens its release by itself, once per graded run, on an approver's Overlord: the
+  // approvers only sign (and the second signature releases). An older release still waiting for signatures is closed and
+  // replaced; one signed 2/2 ships first. A Hold, or one already live, opens nothing.
+  let rcPauseRetry = null, rcOpening = false;
   async function autoOpenRc(c) {
+    if (rcOpening) return;
+    rcOpening = true;
+    try { await autoOpenNow(c); } finally { rcOpening = false; }
+  }
+  async function autoOpenNow(c) {
     if (DEMO || !c || !c.level || c.level === 'hold' || c.released || !c.shas || !c.evidence) return;
     if (!state.approvers || !state.approvers.isApprover) return;
     const key = `${c.nightlyId}:${c.evidence.runId}`;
@@ -392,14 +398,24 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     if (lp.unknown) { clearTimeout(rcPauseRetry); rcPauseRetry = setTimeout(() => autoOpenRc(state.rc).catch(() => {}), 120e3); if (rcPauseRetry.unref) rcPauseRetry.unref(); return; }
     if (lp.pause) { push({ rcAutoOpened: key }); persist(); return; }
     if (state.releaseRun && state.releaseRun.running) return;
-    const prodRels = ((state.history && state.history.items) || []).filter(m => (m.env || 'prod') === 'prod');
-    if (prodRels.some(m => m.status === 'pending')) return;
-    // someone already released since this run was graded: this candidate was acted on (even if part of it, like a
-    // fixer patch, did not go out); the next run makes the next suggestion
-    const gradedAt = Date.parse(c.night || '') || 0;
-    if (prodRels.some(m => Date.parse(m.openedAt || '') > gradedAt && !['abandoned', 'cancelled'].includes(m.status))) return;
+    const plan = () => supersedePlan((state.history && state.history.items) || [], { gradedAt: Date.parse(c.night || '') || 0,
+      sources: Object.fromEntries(releasePlan(state.config, ['prod']).prs.map(p => [p.repo, p.source])) });
+    let p = plan();
+    if (!p.open) return;
+    if (p.close.length) {
+      if (!versionOk()) return; // it couldn't open the replacement
+      await reconcileHistory(); // a merge or a teammate's replacement since the last look
+      p = plan();
+      if (!p.open) return;
+      for (const m of p.close) { // signatures as GitHub has them now; unreadable or 2/2: leave it, look again next time
+        const r = m.repos.find(x => !x.closed), s = r && await releaseSignoffOf(r.repo, r.pr.number);
+        if (r && (s.error || s.ok)) return;
+      }
+      // the alpha release opened with it goes too, so the new one gets its own. Any PR left open: stop, try again next time
+      for (const m of p.close.flatMap(x => [...companions(x.id), x])) if (!(await cancelRelease(m.id, 'superseded'))) return;
+    }
     push({ rcAutoOpened: key }); persist();
-    send({ type: 'toast', text: 'Release candidate ready: opening its release for signatures' });
+    send({ type: 'toast', text: p.close.length ? `New release candidate: replacing unsigned release ${p.close.map(m => m.id).join(', ')}` : 'Release candidate ready: opening its release for signatures' });
     await releaseRc();
   }
   function releaseRc() {
@@ -806,6 +822,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const [pr, rv] = await Promise.all([ghJson(['api', `repos/${repo}/pulls/${n}`]),
       ghJson(['api', '-X', 'GET', `repos/${repo}/pulls/${n}/reviews`, '-f', 'per_page=100'])]);
     if (apiErr(pr) || !pr.data) return { error: apiErr(pr) || 'PR not found' };
+    if (apiErr(rv)) return { error: apiErr(rv) }; // unread reviews are unknown, not "nobody signed"
     return { pr: pr.data, ...signoff(pr.data, rv.data || [], memberLogins()) };
   }
 
@@ -1254,11 +1271,12 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
   // Call a release off: close every still-open PR of it (the History release `id`, else the last run
   // here), each with a note. What already merged stays merged. The release then reads as abandoned.
   // shows 'cancelling' at once (state.cancelling), checks, closes every PR in parallel, then records it
-  async function cancelRelease(id) {
+  // reason 'superseded': a newer candidate replaces it (autoOpenRc). Returns true when every PR closed and it is recorded.
+  async function cancelRelease(id, reason = null) {
     push({ cancelling: id || 'run' });
-    try { await cancelNow(id); } finally { push({ cancelling: null }); }
+    try { return (await cancelNow(id, reason)) === true; } finally { push({ cancelling: null }); }
   }
-  async function cancelNow(id) {
+  async function cancelNow(id, reason) {
     if (!state.approvers || !state.approvers.loadedAt || Date.now() - state.approvers.loadedAt > 5 * 60 * 1000) await loadApprovers();
     if (!state.approvers.isApprover) return send({ type: 'toast', text: 'Only release approvers can cancel a release' });
     if (state.releaseAll && state.releaseAll.running) return send({ type: 'toast', text: 'Release all is running: stop it first' });
@@ -1267,7 +1285,8 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const who = await whoAmI();
     const items = releaseItems(id || null);
     if (!items.length) return send({ type: 'toast', text: 'Nothing open to cancel' });
-    const note = `Release${id ? ' ' + id : ''} called off by @${who.github} in Overlord: closing without merging.`;
+    const note = reason === 'superseded' ? `Release ${id} was still waiting for signatures when a newer release candidate came: closing without merging, the new release replaces it.`
+      : `Release${id ? ' ' + id : ''} called off by @${who.github} in Overlord: closing without merging.`;
     const failed = [];
     await Promise.all(items.map(async (it) => {
       const r = await ghJson(['api', '-X', 'PATCH', `repos/${it.repo}/pulls/${it.pr.number}`, '--input', writeTmp({ state: 'closed' })]);
@@ -1282,11 +1301,13 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     }
     // the release record says who called it off and what never shipped (SOC2 trail)
     const closedKeys = items.filter(it => !failed.some(f => f.startsWith(it.label + ' '))).map(it => it.repo + '#' + it.pr.number);
-    await history.markCancelled(closedKeys, who.github).catch(e => send({ type: 'toast', text: 'Release record: ' + e.message }));
-    send({ type: 'toast', text: failed.length ? `Cancel: couldn't close ${failed.join('; ')}` : `Release cancelled: ${items.length} PR${items.length === 1 ? '' : 's'} closed` });
+    await history.markCancelled(closedKeys, who.github, reason).catch(e => send({ type: 'toast', text: 'Release record: ' + e.message }));
+    if (failed.length || !reason) send({ type: 'toast', text: failed.length ? `Cancel: couldn't close ${failed.join('; ')}` : `Release cancelled: ${items.length} PR${items.length === 1 ? '' : 's'} closed` });
     await refreshRun().catch(() => {});
     reconcileHistory().catch(() => {});
     checkToSign().catch(() => {});
+    const now = id && ((state.history && state.history.items) || []).find(m => m.id === id);
+    return !failed.length && (!now || now.status !== 'pending');
   }
 
   // what the last run found for a release PR: this machine's run row, else the release record (shared)

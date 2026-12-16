@@ -155,9 +155,10 @@ function groupPast(prs, { gapMs = 3 * 3600e3, max = 30 } = {}) {
 function releaseIdOf(body) { const m = String(body || '').match(RELEASE_ID_RE); return m ? m[1] : null; }
 
 // Record that `by` called the release off; the repos it closed are the ones that never shipped.
-function cancel(m, by, now = Date.now()) {
+// reason 'superseded': a newer release candidate replaced it.
+function cancel(m, by, now = Date.now(), reason = null) {
   const repos = m.repos.map(r => (!r.mergeSha && !r.closed ? { ...r, closed: true } : r));
-  const next = { ...m, repos, cancelled: { by, at: new Date(now).toISOString(), never: repos.filter(r => !r.mergeSha).map(r => r.label) } };
+  const next = { ...m, repos, cancelled: { by, at: new Date(now).toISOString(), never: repos.filter(r => !r.mergeSha).map(r => r.label), ...(reason ? { reason } : {}) } };
   next.status = deriveStatus(next);
   next.updatedAt = next.cancelled.at;
   return next;

@@ -498,15 +498,16 @@ module.exports = function createHistory({ ghJson, writeTmp, push, getState, org,
   }
 
   // Cancel: mark the pending release(s) holding these PRs ('repo#n') as called off by `by`
-  async function markCancelled(prKeys, by) {
+  async function markCancelled(prKeys, by, reason = null) {
     const keys = new Set(prKeys);
     for (let attempt = 0; attempt < 3; attempt++) {
       const loaded = await load();
       if (!loaded) return;
       let conflict = false;
       for (const { manifest, sha } of loaded.entries) {
-        if (manifest.status !== 'pending' || !manifest.repos.some(r => keys.has(r.repo + '#' + r.pr.number))) continue;
-        const w = await write(M.cancel(manifest, by), sha, `release ${manifest.id}: cancelled by @${by}`);
+        // 'abandoned': a reconcile saw the PRs closed before this recorded who called it off
+        if (!['pending', 'abandoned'].includes(manifest.status) || manifest.cancelled || !manifest.repos.some(r => keys.has(r.repo + '#' + r.pr.number))) continue;
+        const w = await write(M.cancel(manifest, by, Date.now(), reason), sha, `release ${manifest.id}: ${reason || 'cancelled'} by @${by}`);
         if (w.conflict) conflict = true;
       }
       if (!conflict) return load();
