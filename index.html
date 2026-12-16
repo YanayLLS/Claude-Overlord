@@ -2111,22 +2111,32 @@ function featureHeaderHtml(name, ask) {
   const members = featureMembers(name);
   const key = 'feature:' + name;
   const collapsed = collapsedGroups.has(key);
-  const runningCount = members.filter(w => wtRunning.has(w.path)).length;
-  const shown = members.filter(w => !hiddenInFeature.has(w.path)).length;
-  const summary = `${shown} repo${shown !== 1 ? 's' : ''}${runningCount ? ` · ${runningCount} running` : ''}`; // open, the rows and chips below say it
+  const shown = members.filter(w => !hiddenInFeature.has(w.path));
+  const up = shown.map(w => wtRunning.get(w.path)).filter(Boolean);
+  const open = reposOpen.has(name), fav = defaultPrefix();
+  const q = (w) => featureQ(w.path);
+  const addItems = [...shown.map(w => ({ icon: 'plus', label: esc(pathLabel(w.repo)), on: `addAgent('${q(w)}')` })), '-',
+    ...(fav ? shown.map(w => ({ icon: 'plus', label: esc(pathLabel(w.repo)), sub: esc(fav), on: `addAgentWithPrefix('${q(w)}',defaultPrefix())` })) : [])];
   return `<div class="feature${collapsed ? ' collapsed' : ''}${collapsed && ask ? ' asks' : ''}" data-top="${escAttr(key)}" ${TOP_DND}><div class="feature-header" draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()" onclick="toggleGroup('${escAttr(key)}')">
     <span class="group-chevron">&#x25BC;</span>
     <span class="feature-icon">&#x2726;</span>
     <span class="feature-name">${esc(name)}</span>
-    ${collapsed ? `<span class="feature-summary">${esc(summary)}</span>` : ''}
     ${featureSafeChip(name)}
+    ${up.length === 1 ? `<a class="server-badge running" onclick="event.stopPropagation();openLink('${escAttr(up[0].url)}')" title="Open ${escAttr(up[0].url)}">:${up[0].port}</a>` : ''}
+    <button class="feature-summary" onclick="event.stopPropagation();toggleRepos('${featureQ(name)}')" aria-expanded="${open}" title="${escAttr(shown.map(w => pathLabel(w.repo)).join('\n'))}">${up.length > 1 ? '<i class="srv-dot"></i>' : ''}${shown.length}<span class="repos-word">repos</span></button>
+    <div class="group-menu-wrap">
+      <button class="group-menu-btn feature-add" onclick="event.stopPropagation();toggleGroupMenu(this)" title="New agent" aria-label="New agent">+</button>
+      <div class="group-dropdown" data-menu="add:${escAttr(name)}">${ddItems(addItems)}</div>
+    </div>
     <div class="group-menu-wrap">
       <button class="group-menu-btn" onclick="event.stopPropagation();toggleGroupMenu(this)" title="Feature actions">&#x22EE;</button>
       <div class="group-dropdown" data-menu="feature:${escAttr(name)}">${ddItems(featureMenuItems(name))}</div>
     </div>
   </div><div class="feature-body">`;
 }
-// A feature's repo with no agents: a chip in the strip under the ones that have some. The name opens its menu, + starts an agent.
+// "3 repos" in a feature's header opens a strip with a chip per repo: the name opens its menu, + starts an agent.
+const reposOpen = new Set();
+function toggleRepos(name) { reposOpen.has(name) ? reposOpen.delete(name) : reposOpen.add(name); render(); }
 function repoChipHtml(cwd, q, wt, running, badges, archived) {
   const name = pathLabel(wt.repo), fav = defaultPrefix();
   const items = [
@@ -3670,13 +3680,18 @@ function render() {
   });
 
   let html = '', filterMatches = 0, curFeature = null, chips = '';
-  const endFeature = () => { html += (chips ? `<div class="repo-strip">${chips}</div>` : '') + `</div></div>`; chips = ''; };
+  let bodyAt = 0; // where the open feature's body starts: the repo strip goes right under its header
+  const endFeature = () => { html = html.slice(0, bodyAt) + (chips ? `<div class="repo-strip">${chips}</div>` : '') + html.slice(bodyAt) + `</div></div>`; chips = ''; };
+  const needsLine = (cwd) => worldView || collapsedGroups.has(cwd) || !!(agentFolders[cwd] || []).length || (worktreeAt(cwd) || {}).status !== 'ready';
+  const busyRepos = {}; // feature -> how many of its repos have agents: from 2 on, each agent says which
+  for (const o of orderedCwds) if (o.feature && groups.get(o.cwd).length) busyRepos[o.feature] = (busyRepos[o.feature] || 0) + 1;
   for (const { cwd, feature, solo } of orderedCwds) {
     const items = groups.get(cwd);
     if (feature !== curFeature) {
       if (curFeature !== null) endFeature();
       curFeature = feature;
       if (feature !== null) html += featureHeaderHtml(feature, orderedCwds.some(o => o.feature === feature && groups.get(o.cwd).some(([, a]) => needsAnswer(a))));
+      bodyAt = html.length;
     }
     filterMatches += items.length;
     if (feature !== null && hiddenInFeature.has(cwd) && !filterText) continue;
@@ -3716,11 +3731,14 @@ function render() {
     // Inside a feature its header already says "✓ in dev" once every repo is: a repo repeats its state only when it isn't.
     const safe = wtStat.get(cwd);
     const safeChip = solo ? featureSafeChip(solo) : !wtEntry || (feature !== null && safe && safe.level === 'merged') ? '' : wtSafeChip(safe, wtEntry.base || 'dev', cwd);
-    if (feature !== null && !items.length && !(agentFolders[cwd] || []).length && !cloudChats.some(c => c.cwd === cwd)) {
-      chips += repoChipHtml(cwd, safeCwd, wtEntry, running, wtStatus + safeChip + wtServerBadge, archivedCounts.get(cwd));
-      continue;
-    }
-    html += `<div class="group${isCollapsed ? ' collapsed' : ''}${isCollapsed && items.some(([, a]) => needsAnswer(a)) ? ' asks' : ''}${wtEntry ? ' is-worktree' : ''}" data-cwd="${escAttr(cwd)}"${feature === null ? ` data-top="${escAttr(solo ? 'feature:' + solo : cwd)}" ${TOP_DND}` : ''}><div class="group-header"${feature === null ? ' draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()"' : ''}${_prefixes.length && cwd === hotkeyCwd() ? ' hot' : ''}" onclick="toggleGroup('${safeCwd}')" ondragover="onGroupDragOver(event,'${safeCwd}')" ondragleave="this.classList.remove('drop-into')" ondrop="onGroupDrop(event,'${safeCwd}')" ${_prefixes.length && cwd === hotkeyCwd() ? 'title="Ctrl+Alt+1–9 starts agents here"' : ''}>
+    const idleRepo = feature !== null && !items.length && !(agentFolders[cwd] || []).length && !cloudChats.some(c => c.cwd === cwd);
+    // The strip is closed until asked for, but a failed or running setup always shows.
+    if (feature !== null && (reposOpen.has(feature) || (idleRepo && wtStatus)))
+      chips += repoChipHtml(cwd, safeCwd, wtEntry, running, wtStatus + safeChip + wtServerBadge + serverBadges, archivedCounts.get(cwd));
+    if (idleRepo) continue;
+    const noLine = feature !== null && !needsLine(cwd);
+    const repoTag = noLine && busyRepos[feature] > 1 ? `<span class="agent-repo">${esc(pathLabel(wtEntry.repo))}</span>` : '';
+    html += `<div class="group${isCollapsed ? ' collapsed' : ''}${isCollapsed && items.some(([, a]) => needsAnswer(a)) ? ' asks' : ''}${wtEntry ? ' is-worktree' : ''}${noLine ? ' no-line' : ''}" data-cwd="${escAttr(cwd)}"${feature === null ? ` data-top="${escAttr(solo ? 'feature:' + solo : cwd)}" ${TOP_DND}` : ''}><div class="group-header"${feature === null ? ' draggable="true" ondragstart="onTopDragStart(event)" ondragend="onTopDragEnd()"' : ''}${_prefixes.length && cwd === hotkeyCwd() ? ' hot' : ''}" onclick="toggleGroup('${safeCwd}')" ondragover="onGroupDragOver(event,'${safeCwd}')" ondragleave="this.classList.remove('drop-into')" ondrop="onGroupDrop(event,'${safeCwd}')" ${_prefixes.length && cwd === hotkeyCwd() ? 'title="Ctrl+Alt+1–9 starts agents here"' : ''}>
       <span class="group-chevron">&#x25BC;</span>
       <div class="group-info${solo ? ' solo-info' : ''}" title="${escAttr(cwd)}">${nameHtml}<span class="group-count">${items.length}</span></div>
       ${wtStatus}
@@ -3754,7 +3772,7 @@ function render() {
       html += `<div class="agent${sel ? ' selected' : ''}${a.sleeping ? ' sleeping' : ''}${needsAnswer(a) ? ' needs-answer' : ''}" data-status="${st}" data-id="${id}" data-prompt="${escAttr(a.prompt || '')}" data-aname="${escAttr(a.agentName || '')}" data-stext="${escAttr(stext)}" draggable="true" onclick="focusAgent(${id})" oncontextmenu="event.preventDefault();showAgentMenu(event,${id})" ondragstart="onCardDragStart(event,${id},'${safeCwd}')" ondragend="onCardDragEnd()" ondragover="onCardDragOver(event,${id})" ondragleave="onCardDragLeave(event)" ondrop="onCardDrop(event,${id},'${safeCwd}')">
         <div class="agent-fill ${ctxCls}" style="width:${Math.min(ctxPct, 100)}%"></div>
         <span class="agent-dot"></span>
-        <span class="agent-name${a.unread ? ' unread' : ''}" data-tip-overflow onmousedown="if(event.detail===2){event.preventDefault();event.stopPropagation();renameAgent(${id},this);}">${esc(title)}</span>
+        <span class="agent-name${a.unread ? ' unread' : ''}" data-tip-overflow onmousedown="if(event.detail===2){event.preventDefault();event.stopPropagation();renameAgent(${id},this);}">${esc(title)}</span>${repoTag}
         <div class="agent-right" title="Context: ${a.stats?.ctxTok ? Math.round(a.stats.ctxTok / 1000) + 'K' : '0'}/${agentCtxWin / 1000}K (${ctxPct}%)">
           ${(() => { const v = !usageView && usageShares.w?.[id]; return v > 0 ? `<span class="agent-use" title="${fmtShare(v)} of this week's limit (all of it: ${currentUsage.weekly}%)">${fmtShare(v)}</span>` : ''; })()}
           <span class="agent-model-slot">${mf ? `<span class="model-tag ${mf}"><span onclick="event.stopPropagation();showModelMenu(event,${id})" title="Change model">${mf}</span><span class="mt-chev" onclick="event.stopPropagation();showEffortMenu(event,${id})" title="Change effort level">&#9662;</span></span>` : ''}</span>
@@ -8535,6 +8553,7 @@ function setWorldView(on, persist = true) {
   const changed = on !== worldView;
   worldView = on;
   document.body.classList.toggle('world-mode', on);
+  if (changed) scheduleRender(); // feature cards keep their repo lines in world mode only
   document.getElementById('tab-conversation').textContent = 'Chat'; // world mode's tab opens the same Chat view
   const hb = document.getElementById('hdr-world'); if (hb) hb.classList.toggle('on', on);
   const chk = document.getElementById('chk-world'); if (chk) chk.checked = on;

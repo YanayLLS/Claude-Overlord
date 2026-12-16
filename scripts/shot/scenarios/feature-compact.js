@@ -1,4 +1,4 @@
-// Feature cards: repos with agents are lines, repos without are chips (server up, unpushed work, setup failed), menus open.
+// Feature cards: header + agents only; "N repos" opens the chips, + picks a repo, a failed setup always shows.
 //   npx electron scripts/shot/run.js scripts/shot/scenarios/feature-compact.js <outDir>
 module.exports = async ({ inject, js, shot, wait }) => {
   const W = 'C:/Users/me/.overlord/worktrees';
@@ -24,10 +24,14 @@ module.exports = async ({ inject, js, shot, wait }) => {
   for (const [p, port] of [[`${W}/Designs/${V[0]}`, 5210], [`${W}/identity-server/${S[0]}`, 5240]]) await inject({ type: 'wtServer', path: p, running: true, port, url: `https://lvh.me:${port}` });
   await wait(600);
   await shot('feature');
+  await js(`document.querySelector('.feature-add').click(); true`);
+  await shot('feature-add');
+  await js(`closeGroupMenus(); document.querySelectorAll('.feature-summary').forEach((b, i) => document.querySelectorAll('.feature-summary')[i].click()); true`);
+  await shot('feature-repos');
   await js(`document.querySelector('.repo-chip .rc-name').click(); true`);
   await shot('feature-chip-menu');
-  await js(`closeGroupMenus(); document.querySelector('.feature .group .group-menu-btn').focus(); true`);
-  await shot('feature-line-focus');
+  await js(`closeGroupMenus(); reposOpen.clear(); agentFolders[${JSON.stringify(`${W}/back-office/${S[0]}`)}] = [{ id: 'f1', name: 'Billing', agents: [] }]; render(); true`);
+  await shot('feature-folder-line');
   await js(`closeGroupMenus(); toggleGroup('feature:${V[1]}'); document.documentElement.dataset.theme = 'light'; true`);
   await shot('feature-collapsed-light');
   console.log(await js(`JSON.stringify([...document.querySelectorAll('.feature')].map(f => f.offsetHeight))`));
