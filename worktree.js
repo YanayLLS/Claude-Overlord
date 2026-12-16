@@ -112,6 +112,14 @@ function detectPackageManager(dir) {
   return null;
 }
 
+// [command, ...leading args] that runs pm: itself when it is on PATH, else through npx, which
+// comes with Node. A repo with a yarn.lock must set up on a machine without yarn.
+function pmCommand(pm, envPath = process.env.PATH || '') {
+  const exts = process.platform === 'win32' ? ['.cmd', '.exe', '.bat'] : [''];
+  const found = envPath.split(path.delimiter).some(d => d && exts.some(x => fs.existsSync(path.join(d, pm + x))));
+  return found || pm === 'npm' ? [pm] : ['npx', '--yes', pm];
+}
+
 // Best-guess dev command + url template, shown prefilled in the config dialog so the
 // user confirms rather than types from scratch. Detection order mirrors how these repos
 // actually launch: a start.bat wins, then docker compose, then a vite/next dev script.
@@ -242,5 +250,5 @@ function setupFailReason(log) {
 module.exports = {
   setupFailReason, adoptTarget, parseWorktrees, listWorktrees, registeredWorktrees, git,
   WT_ROOT, slug, safeBranch, worktreePath, listBranches, copySeedFiles, detectSeedFiles,
-  detectPackageManager, detectDevCommand, createWorktree, removeWorktree, repoRoot,
+  detectPackageManager, pmCommand, detectDevCommand, createWorktree, removeWorktree, repoRoot,
 };

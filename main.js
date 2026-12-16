@@ -5469,7 +5469,8 @@ function installWorktree(entry) {
   const attempt = (extraArgs, isRetry) => {
     append(`\n# ${pm} install ${extraArgs.join(' ')} ${isRetry ? '(retry)' : ''}\n`);
     const args = pm === 'npm' ? ['install', '--no-audit', '--no-fund', ...extraArgs] : ['install', ...extraArgs];
-    const proc = spawn(pm, args, { cwd: entry.path, windowsHide: true, shell: process.platform === 'win32' });
+    const [cmd, ...lead] = wt.pmCommand(pm);
+    const proc = spawn(cmd, [...lead, ...args], { cwd: entry.path, windowsHide: true, shell: process.platform === 'win32' });
     proc.stdout && proc.stdout.on('data', append);
     proc.stderr && proc.stderr.on('data', append);
     proc.on('exit', (code) => {

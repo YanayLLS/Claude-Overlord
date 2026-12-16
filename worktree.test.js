@@ -19,6 +19,18 @@ test('setupFailReason falls back to null for unknown failures', () => {
   assert.strictEqual(setupFailReason('something odd'), null);
 });
 
+const { pmCommand } = require('./worktree');
+test('pmCommand runs a package manager that is not installed through npx', () => {
+  const fs = require('fs'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-pm-'));
+  try {
+    assert.deepStrictEqual(pmCommand('yarn', dir), ['npx', '--yes', 'yarn']);
+    assert.deepStrictEqual(pmCommand('npm', dir), ['npm']);
+    fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'yarn.cmd' : 'yarn'), '');
+    assert.deepStrictEqual(pmCommand('yarn', dir), ['yarn']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 const { adoptTarget, parseWorktrees } = require('./worktree');
 test('parseWorktrees lists linked worktrees on a branch, not the main checkout or a detached one', () => {
   const out = 'worktree C:/Work/Designs\nHEAD aa\nbranch refs/heads/dev\n\nworktree C:/Work/Designs-xr\nHEAD bb\nbranch refs/heads/xr/ui-improve-wip\n\nworktree C:/Work/Designs-vc\nHEAD cc\ndetached\n';
