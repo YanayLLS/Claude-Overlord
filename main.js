@@ -7,6 +7,39 @@ const http = require('http');
 const https = require('https');
 const { spawn, exec, execSync } = require('child_process');
 const net = require('net');
+// One Overlord: take the single-instance lock before any heavy require, so a launch that hangs in one
+// can't leave each relaunch stuck beside it (see the second-instance handler below).
+// A copy pointed at its own state dir (tests, a scratch instance) is a different app: it must not
+// take the lock, or the user's real launch would be handed to it and show its empty roster.
+if (!process.env.OVERLORD_STATE_DIR && !app.requestSingleInstanceLock()) { app.quit(); return; }
+// A half-finished install hangs inside require('node-pty') instead of throwing: check the unpacked
+// files against app.asar's header first, and say so (install-check.js).
+if (app.isPackaged) {
+  const ic = require('./install-check');
+  let broken = null;
+  try { broken = ic.checkInstall(require('original-fs'), process.resourcesPath); } catch (e) { console.error('install check failed:', e); }
+  if (broken) {
+    // overlord.log, which the full logger (flog, further down) hasn't opened yet.
+    const log = (line) => { try { fs.appendFileSync(path.join(process.env.OVERLORD_STATE_DIR || path.join(os.homedir(), '.overlord'), 'overlord.log'), `[${new Date().toISOString()}] ${line}\n`); } catch {} };
+    log(`install incomplete (v${app.getVersion()}): ${broken.missing.length} missing, ${broken.wrongSize.length} wrong size under app.asar.unpacked, first: ${[...broken.missing, ...broken.wrongSize].slice(0, 3).join(', ')}`);
+    app.whenReady().then(async () => {
+      const installer = ic.pendingInstaller(fs, process.env.LOCALAPPDATA);
+      const { message, detail } = ic.brokenInstallMessage(broken, app.getVersion(), installer);
+      // Quit is the default (Enter, Esc, closing the box): Reinstall runs an installer, so it takes a click.
+      const response = dialog.showMessageBoxSync({
+        type: 'error', title: 'Overlord', message, detail, noLink: true, defaultId: 0, cancelId: 0,
+        buttons: ['Quit', installer ? 'Reinstall' : 'Open downloads'],
+      });
+      log(`install incomplete: dialog answered ${response === 1 ? (installer ? 'Reinstall, ran ' + installer : 'Open downloads') : 'Quit'}`);
+      if (response === 1) {
+        if (installer) spawn(installer, [], { detached: true, stdio: 'ignore' }).unref();
+        else await shell.openExternal('https://github.com/yanayLLS/overlord/releases/latest');
+      }
+      app.quit();
+    });
+    return;
+  }
+}
 let autoUpdater = null; // electron-updater: packaged builds only, loaded on app ready (setupAutoUpdater)
 const pty = require('node-pty');
 const wt = require('./worktree');
@@ -54,10 +87,7 @@ const LAUNCH_T0 = Date.now(); // double-click on an .md → how long until it is
 
 // One Overlord. A second launch (double-clicking an .md file registers us as its opener) hands
 // its arguments to the running instance and exits, instead of starting a second app with its
-// own agents and pty host.
-// A copy pointed at its own state dir (tests, a scratch instance) is a different app: it must not
-// take the lock, or the user's real launch would be handed to it and show its empty roster.
-if (!process.env.OVERLORD_STATE_DIR && !app.requestSingleInstanceLock()) { app.quit(); return; }
+// own agents and pty host. The lock itself is taken at the top of this file.
 app.on('second-instance', (_e, argv, cwd) => {
   const paths = mdArgs(argv, cwd);
   if (docs && paths.length) docs.openPaths(paths, { t0: Date.now() }); else focusMainWindow();
