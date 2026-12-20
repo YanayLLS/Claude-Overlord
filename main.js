@@ -5737,7 +5737,11 @@ function handleIpc(msg) {
     }
     case 'startFeatureServers': { // backends first, so the front-ends after them get wired to them
       const members = (settings.worktrees || []).filter(w => w.feature === msg.feature && !devServers.has(w.path) && !externalServers.has(w.path));
-      for (const w of featureEnvLib.startOrder(members)) startDevServer(w.path);
+      // A repo with nothing to run (e.g. a schema repo) is skipped, not an error for the whole batch.
+      const hasCmd = w => { const c = projectConfig(w.repo); return !!((c && c.devCommand) || wt.detectDevCommand(w.repo).devCommand); };
+      const runnable = members.filter(hasCmd), skipped = members.filter(w => !hasCmd(w));
+      for (const w of featureEnvLib.startOrder(runnable)) startDevServer(w.path);
+      if (skipped.length) send({ type: 'toast', text: `No dev command, skipped: ${skipped.map(w => path.basename(w.repo)).join(', ')}` });
       break;
     }
     case 'repoChecks': { // the New feature / Add repo rows: does this machine have the Node each repo needs?
