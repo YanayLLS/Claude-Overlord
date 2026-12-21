@@ -257,6 +257,7 @@
     // Release all merges to prod: the first click arms it (the button asks to confirm), a second within ARM_MS starts it
     relMerge: () => { if (armed !== 'run') return arm('run'); armed = null; startingAll(); api.send({ type: 'releasesMerge' }); render(); },
     relAllStop: (el) => { if (state && state.releaseAll) state = { ...state, releaseAll: { ...state.releaseAll, stopping: true } }; render(); api.send({ type: 'releasesReleaseAllStop' }); },
+    relTakeOver: (el) => { startingAll(); render(); api.send({ type: 'releasesMergeRelease', id: el.dataset.id || null, force: true }); },
     relAllResume: (el) => { startingAll(); render(); api.send(el.dataset.id ? { type: 'releasesMergeRelease', id: el.dataset.id } : { type: 'releasesMerge' }); },
     // bell: add every repo of the release config the PRs panel isn't watching yet
     relWatch: () => {
@@ -1066,6 +1067,7 @@ Also ships the ${comp.join(', ')} release opened with it, side by side` : ''))}"
       + `<span class="rl-relall-icon">${p.running ? (p.status === 'checking' ? '<span class="rl-spin-dot"></span>' : icon('rocket')) : p.status === 'done' ? icon('check') : icon('pause')}</span>`
       + `<span class="rl-relall-what">${team ? `<span class="rl-relall-sub">@${esc(p.by)} ·</span> ` : ''}${what}</span>`
       + (p.status === 'interrupted' ? `<button class="rl-hist-btn go" data-act="relAllResume" data-id="${esc(p.id || '')}" title="Picks up with what is still open: merged PRs are skipped, a deploy still running is waited on first">${icon('play')}Resume</button>` : '')
+      + (!p.running && p.lockBy ? `<button class="rl-hist-btn go" data-act="relTakeOver" data-id="${esc(p.id || '')}" title="Ignore @${esc(p.lockBy)}'s run and start here. Only if theirs is stuck">${icon('rocket')}Take over</button>` : '')
       + (p.running && !team ? '<button class="rl-hist-btn" data-act="relAllStop" title="Stops before the next merge. What already merged stays merged">' + icon('square') + 'Stop</button>' : '')
       + '</div>'
       + (its.length ? `<div class="rl-relall-prog"><div class="rl-relall-bar"><i style="width:${pct}%"></i></div><span>${doneN} of ${its.length} done${left}</span></div>` : '')

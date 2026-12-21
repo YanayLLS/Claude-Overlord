@@ -1159,6 +1159,8 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     const who = await whoAmI();
     const other = r && String(r.by).toLowerCase() !== String(who.github).toLowerCase();
     push({ teamRun: fresh(r) && other ? r : null });
+    const ra = state.releaseAll; // a refusal because of this lock: gone with the lock, not shown for days
+    if (ra && !ra.running && ra.lockBy && !(fresh(r) && other)) { push({ releaseAll: null }); persist(); }
     const end = r && r.running === false ? r.endedAt : null;
     if (lastTeamEnd !== undefined && end && end !== lastTeamEnd && other && notify) {
       notify(r.status === 'done' ? `🚀 @${r.by} released: every wave merged` : `⏸ @${r.by}'s Release all stopped`, r.detail || '', null,
@@ -1676,19 +1678,19 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
       }
     } finally { approvalBusy = false; }
   }
-  async function releaseAll(id) {
+  async function releaseAll(id, force) {
     // a refusal before the run starts also clears the UI's optimistic "Starting…"
-    const no = (text) => { progress({ running: false, status: 'stopped', detail: text }); send({ type: 'toast', text }); };
+    const no = (text, lockBy) => { progress({ running: false, status: 'stopped', detail: text, lockBy: lockBy || null }); send({ type: 'toast', text }); };
     if (!versionOk()) return run ? send({ type: 'toast', text: outdatedMsg() }) : no(outdatedMsg());
     if (run) return joinRun(id);
     if (state.releaseAll && state.releaseAll.running && state.releaseAll.status !== 'checking') return send({ type: 'toast', text: 'Release all is already running' });
     releaseAllStop = false; // reset first, so a Stop pressed during the checks below counts
     const [lock, me] = await Promise.all([history.running().catch(() => null), whoAmI().then(w => w.github)]);
-    if (fresh(lock) && String(lock.by).toLowerCase() !== String(me).toLowerCase()) {
-      return no(`Release all is running on @${lock.by}'s Overlord (wave ${lock.wave}/${lock.waves}) — one at a time`);
+    if (!force && fresh(lock) && String(lock.by).toLowerCase() !== String(me).toLowerCase()) {
+      return no(`Release all is running on @${lock.by}'s Overlord (wave ${lock.wave}/${lock.waves}) — one at a time`, lock.by);
     }
     // on screen from the first moment: the checks below read every PR and take a while
-    progress({ running: true, id: id || null, rels: null, status: 'checking', detail: 'reading the PRs, back-merges and signatures', wave: 0, waves: 0, merged: [], url: null, manualLeft: null });
+    progress({ running: true, lockBy: null, id: id || null, rels: null, status: 'checking', detail: 'reading the PRs, back-merges and signatures', wave: 0, waves: 0, merged: [], url: null, manualLeft: null });
     const R = await prepareRel(id);
     if (typeof R === 'string') return no(R);
     if (releaseAllStop) return no('Stopped by you before anything merged');
@@ -2176,7 +2178,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
       case 'releasesApprovers': loadApprovers().catch(e => push({ approvers: { ...(state.approvers || {}), error: e.message } })); return true;
       case 'releasesApproversEdit': approversEdit(msg.kind, msg.login).catch(e => send({ type: 'toast', text: 'Approvers: ' + e.message })); return true;
       case 'releasesSign': signRelease(msg.lateId).catch(e => send({ type: 'toast', text: 'Sign failed: ' + (e.message || 'error') })); return true;
-      case 'releasesMerge': releaseAll(null).catch(e => send({ type: 'toast', text: 'Release all failed: ' + (e.message || 'error') })); return true;
+      case 'releasesMerge': releaseAll(null, !!msg.force).catch(e => send({ type: 'toast', text: 'Release all failed: ' + (e.message || 'error') })); return true;
       case 'releasesReleaseAllStop': releaseAllStop = true; if (manualWake) manualWake(); if (state.releaseAll && state.releaseAll.running) progress({ detail: 'stopping after the current step…', stopping: true }); return true;
       case 'releasesManualDone': manualDone = true; if (manualWake) manualWake(); return true;
       case 'releasesManualConfirm': { // the end popup's "Deployed"
@@ -2196,7 +2198,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
       case 'releasesQueueAll':
         releaseAll(msg.id).catch(e => send({ type: 'toast', text: 'Release all failed: ' + e.message })); // running: it joins the run
         return true;
-      case 'releasesMergeRelease': releaseAll(msg.id).catch(e => send({ type: 'toast', text: 'Release all failed: ' + e.message })); return true;
+      case 'releasesMergeRelease': releaseAll(msg.id, !!msg.force).catch(e => send({ type: 'toast', text: 'Release all failed: ' + e.message })); return true;
       case 'releasesCancel': cancelRelease(msg.id).catch(e => send({ type: 'toast', text: 'Cancel failed: ' + e.message })); return true;
       case 'releasesRecheck': withBusy('recheck', 'Re-checking…', () => recheckAll(msg.id)); return true;
       case 'releasesClearRun': clearTimeout(recheckTimer); push({ releaseRun: null }); persist(); return true;
@@ -2330,7 +2332,7 @@ module.exports = function createReleases({ send, ghJson: ghJsonRaw, ghGraphql: g
     sign: () => signRelease(),
     // on: pause prod releases until `until` (ISO; default 18:00 the next day); off: resume
     pause: (on, until, note) => (on ? setPause(until, note) : liftPause().then(() => null)),
-    all: (id) => releaseAll(id || null),
+    all: (id, force) => releaseAll(id || null, !!force),
     // re-run every failed deploy of a release (a full re-run: a startup failure has no jobs to re-run)
     async rerunFailed(id) {
       const m = ((state.history && state.history.items) || []).find(x => x.id === id);
