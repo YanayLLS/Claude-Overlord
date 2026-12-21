@@ -195,4 +195,20 @@ assert.ok(!pc.checkWsAccept(key, 'nope'));
 // known RFC 6455 example vector
 assert.strictEqual(pc.expectedWsAccept('dGhlIHNhbXBsZSBub25jZQ=='), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
 
+// ── Delivery check: where an injected message shows up in the transcript ──
+// Claude Code saves a pasted prompt wrapped in <pasted_content id="…">, and one that lands while the agent is
+// busy only as queue records. The check missed both, re-injected, and every such message arrived twice.
+{
+  const head = '[Peer message from KobyS on KobyLLS, agent Sky]\nSky: hi';
+  const wrapped = `<pasted_content id="89da">\n${head}\n</pasted_content id="89da">`;
+  assert.strictEqual(pc.injectedPromptOf({ type: 'user', message: { content: `\n\n${wrapped}` } }), head);
+  assert.strictEqual(pc.injectedPromptOf({ type: 'user', message: { content: [{ type: 'text', text: wrapped }] } }), head);
+  assert.strictEqual(pc.injectedPromptOf({ type: 'user', message: { content: head } }), head);
+  assert.strictEqual(pc.injectedPromptOf({ type: 'queue-operation', operation: 'enqueue', content: wrapped }), head);
+  assert.strictEqual(pc.injectedPromptOf({ type: 'attachment', attachment: { type: 'queued_command', prompt: wrapped } }), head);
+  assert.strictEqual(pc.injectedPromptOf({ type: 'queue-operation', operation: 'dequeue' }), '');
+  assert.strictEqual(pc.injectedPromptOf({ type: 'assistant', message: { content: [{ type: 'text', text: head }] } }), '');
+  assert.strictEqual(pc.injectedPromptOf({ type: 'user', message: { content: [{ type: 'tool_result', content: head }] } }), '');
+}
+
 console.log('peer-core: all tests passed');

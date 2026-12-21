@@ -2600,6 +2600,8 @@ function parseLine(id, line) {
         send({ type: 'status', id, status: shownStatus(a) });
       }
     }
+    // An injected peer message counts as delivered once any record shows it, wrapped or queued (peer-core).
+    confirmPeerInjection(a, pc.injectedPromptOf(r));
     // Session rename. Claude Code persists /rename as a custom-title line, and
     // agents that rename themselves append the same line — so this is the one
     // source that covers both, and it's what /resume displays.
@@ -2686,13 +2688,13 @@ function parseLine(id, line) {
         } else {
           const txt = c.filter(b => b.type === 'text').map(b => b.text || '').join('').trim();
           if (!isReminderOnly(txt) && !r.isMeta && !r.isCompactSummary) { // not a skill's own instructions
-            if (txt) { setPrompt(id, a, txt); confirmPeerInjection(a, txt); confirmSent(id, txt, r.timestamp); }
+            if (txt) { setPrompt(id, a, txt); confirmSent(id, txt, r.timestamp); }
             clrActivity(id); a.hadTools = false; a.turnTools = 0;
           }
         }
       } else if (typeof c === 'string' && c.trim() && !isReminderOnly(c) && !r.isMeta && !r.isCompactSummary) {
         setPrompt(id, a, c);
-        confirmPeerInjection(a, c.trim()); confirmSent(id, c, r.timestamp);
+        confirmSent(id, c, r.timestamp);
         clrActivity(id); a.hadTools = false; a.turnTools = 0;
       }
     } else if (r.type === 'system' && r.subtype === 'compact_boundary') {

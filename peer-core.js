@@ -213,7 +213,27 @@ function expectedWsAccept(key) {
 }
 function checkWsAccept(key, acceptHeader) { return expectedWsAccept(key) === String(acceptHeader || '').trim(); }
 
+// ── Delivery check ──
+// The prompt text a transcript record shows the agent received, so an injected message can be confirmed.
+// Claude Code saves a pasted prompt wrapped in <pasted_content id="…">, and one that lands while the agent is
+// busy only as queue records (a queue-operation enqueue at once, a queued_command attachment when it is read).
+const PASTE_WRAP = /<\/?pasted_content(?:\s+id="[^"]*")?>\n?/g;
+function recordPromptText(r) {
+  if (r.type === 'queue-operation') return r.operation === 'enqueue' ? r.content : '';
+  if (r.type === 'attachment') return r.attachment?.type === 'queued_command' ? r.attachment.prompt : '';
+  if (r.type !== 'user') return '';
+  const c = r.message?.content;
+  if (typeof c === 'string') return c;
+  if (!Array.isArray(c) || c.some(b => b.type === 'tool_result')) return '';
+  return c.filter(b => b.type === 'text').map(b => b.text || '').join('');
+}
+function injectedPromptOf(r) {
+  const txt = r && recordPromptText(r);
+  return typeof txt === 'string' ? txt.replace(PASTE_WRAP, '').trim() : '';
+}
+
 module.exports = {
+  injectedPromptOf,
   MAX_HOP, MAX_TEXT_LEN,
   CHAT_TEXT_MAX, CHAT_HISTORY_MAX, FILE_MAX_BYTES, FILE_CHUNK_BYTES, GROUP_MEMBERS_MAX,
   generatePairingCode, normalizeCode, formatCode, checkCode,
