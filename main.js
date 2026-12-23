@@ -190,6 +190,7 @@ async function releaseChanges(from, to) {
 // Packaged builds update through electron-updater above. People who run the
 // repo directly via start.bat get nothing from that, so offer them a pull.
 const { needsInstall, npmRewriteOnly, resolveVersionConflicts } = require('./update-core');
+const { fetchOpenPrs } = require('./pr-query');
 const { buildBehindQuery, parseBehind } = require('./pr-behind');
 const { durationStats, runningWorkflows, checksEta, checkSummary } = require('./pr-eta');
 const prGate = require('./pr-gate');
@@ -3098,82 +3099,42 @@ function fetchGhLogin() {
   });
 }
 
-// One GraphQL call for ALL watched repos (one gh process, not one per repo).
-// Returns { prs, failed[], error? }. Parses stdout even on non-zero exit so a
-// single bad repo (null alias + GraphQL error) doesn't lose the others.
-function fetchAllPRs(repos) {
-  return new Promise((resolve) => {
-    const valid = repos.filter(r => PR_REPO_RE.test(r));
-    if (!valid.length) return resolve({ prs: [], failed: [] });
-    const parts = valid.map((r, i) => {
-      const [owner, name] = r.split('/');
-      return `r${i}: repository(owner:${JSON.stringify(owner)}, name:${JSON.stringify(name)}) { `
-        // ponytail: `first:` limits set the GraphQL point cost (12/poll at these; 40 at 100/20/20/50). Raise if a repo tops 30 open PRs.
-        + `pullRequests(states: OPEN, first: 30) { nodes { number title url isDraft createdAt `
-        + `author { __typename login } reviewDecision mergeable mergeStateStatus headRefName headRefOid baseRefName isCrossRepository `
-        + `reviewRequests(first: 10) { nodes { requestedReviewer { __typename ... on User { login } } } } `
-        + `latestReviews(first: 10) { nodes { author { login } state } } `
-        + `commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state `
-        + `contexts(first: 30) { nodes { __typename ... on StatusContext { context state } ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { createdAt workflow { name } } } } } } } } } } } } }`;
-    });
-    const query = `query {\n${parts.join('\n')}\n}`;
-    let out = '', errbuf = '', proc, done = false;
-    const finish = (v) => { if (done) return; done = true; clearTimeout(to); resolve(v); };
-    try {
-      ghMeter.meter('graphql', new Error().stack);
-      proc = spawn('gh', ['api', 'graphql', '-F', 'query=@-'], { windowsHide: true, shell: process.platform === 'win32' });
-    } catch (e) { return resolve({ prs: [], failed: valid, error: ghErr(e), errorCode: ghErrCode(e) }); }
-    const to = setTimeout(() => { try { proc.kill(); } catch {} finish({ prs: [], failed: valid, error: 'timeout' }); }, 25000);
-    proc.on('error', (e) => finish({ prs: [], failed: valid, error: ghErr(e), errorCode: ghErrCode(e) }));
-    proc.stdout.on('data', d => out += d);
-    proc.stderr.on('data', d => errbuf += d);
-    proc.on('close', () => {
-      let json;
-      // With shell:true a missing gh fails via cmd.exe's stderr, not an 'error' event.
-      try { json = JSON.parse(out); } catch {
-        const e = { message: (errbuf || 'gh graphql failed').trim().slice(0, 200) };
-        return finish({ prs: [], failed: valid, error: ghErr(e), errorCode: ghErrCode(e) });
-      }
-      const data = json.data || {};
-      const prs = [], extra = [], failed = [];
-      valid.forEach((r, i) => {
-        const node = data['r' + i];
-        if (!node) { failed.push(r); return; }
-        for (const pr of (node.pullRequests && node.pullRequests.nodes) || []) {
-          // PRs into prod are the Releases board's (signatures, waves, deploys): not listed here
-          if (typeof releases !== 'undefined' && releases.isProdPr(r, pr.baseRefName)) continue;
-          const mine = !!ghLogin && pr.author && pr.author.login === ghLogin;
-          const rollup = pr.commits && pr.commits.nodes[0] && pr.commits.nodes[0].commit.statusCheckRollup;
-          const requested = !!ghLogin && ((pr.reviewRequests && pr.reviewRequests.nodes) || [])
-            .some(n => n.requestedReviewer && n.requestedReviewer.login === ghLogin);
-          const reviews = (pr.latestReviews && pr.latestReviews.nodes) || [];
-          const approvedBy = reviews.filter(r => r.state === 'APPROVED' && r.author).map(r => r.author.login);
-          const changesBy = reviews.filter(r => r.state === 'CHANGES_REQUESTED' && r.author).map(r => r.author.login);
-          // Drafts and others' PRs that anyone has approved aren't mine to act on: they only show in the menu's "All open" view.
-          // One approval is enough — a PR a teammate already approved isn't waiting on me.
-          // Changes requested: waiting on its author, until they re-request my review.
-          const approvedByMe = !!ghLogin && approvedBy.includes(ghLogin);
-          const list = pr.isDraft || (!mine && (approvedBy.length || (changesBy.length && !requested))) ? extra : prs;
-          list.push({
-            key: prKey(r, pr.number), isDraft: !!pr.isDraft, approvedByMe, repo: r, number: pr.number, title: pr.title, url: pr.url,
-            author: (pr.author && pr.author.login) || '', bot: !!pr.author && pr.author.__typename === 'Bot',
-            reviewDecision: pr.reviewDecision || '', mine,
-            // Per-check summary when GitHub gave us the checks; the rollup only as a fallback (it says FAILURE while a rerun is still going).
-            ...(rollup && rollup.contexts && rollup.contexts.nodes && rollup.contexts.nodes.length ? checkSummary(rollup.contexts.nodes) : { checks: rollupState(rollup && rollup.state), failed: 0 }),
-            running: runningWorkflows(rollup && rollup.contexts && rollup.contexts.nodes),
-            mergeable: pr.mergeable || 'UNKNOWN', mergeState: pr.mergeStateStatus || '',
-            requested, createdAt: pr.createdAt || '', approvedBy, changesBy,
-            headRef: pr.headRefName || '', headSha: pr.headRefOid || '', baseRef: pr.baseRefName || '', isCrossRepository: !!pr.isCrossRepository,
-            commitCount: (pr.commits && pr.commits.totalCount) || 0,
-          });
-        }
+// Every open PR of the watched repos (pr-query.js: a few repos per call). Returns { prs, extra, failed[], error? };
+// error says why the failed repos failed, the others' PRs are still there.
+async function fetchAllPRs(repos) {
+  const res = await fetchOpenPrs(repos.filter(r => PR_REPO_RE.test(r)), q => ghGraphqlRaw(q, 25000));
+  const prs = [], extra = [];
+  for (const { repo: r, nodes } of res.repos) {
+    for (const pr of nodes) {
+      // PRs into prod are the Releases board's (signatures, waves, deploys): not listed here
+      if (typeof releases !== 'undefined' && releases.isProdPr(r, pr.baseRefName)) continue;
+      const mine = !!ghLogin && pr.author && pr.author.login === ghLogin;
+      const rollup = pr.commits && pr.commits.nodes[0] && pr.commits.nodes[0].commit.statusCheckRollup;
+      const requested = !!ghLogin && ((pr.reviewRequests && pr.reviewRequests.nodes) || [])
+        .some(n => n.requestedReviewer && n.requestedReviewer.login === ghLogin);
+      const reviews = (pr.latestReviews && pr.latestReviews.nodes) || [];
+      const approvedBy = reviews.filter(r => r.state === 'APPROVED' && r.author).map(r => r.author.login);
+      const changesBy = reviews.filter(r => r.state === 'CHANGES_REQUESTED' && r.author).map(r => r.author.login);
+      // Drafts and others' PRs that anyone has approved aren't mine to act on: they only show in the menu's "All open" view.
+      // One approval is enough — a PR a teammate already approved isn't waiting on me.
+      // Changes requested: waiting on its author, until they re-request my review.
+      const approvedByMe = !!ghLogin && approvedBy.includes(ghLogin);
+      const list = pr.isDraft || (!mine && (approvedBy.length || (changesBy.length && !requested))) ? extra : prs;
+      list.push({
+        key: prKey(r, pr.number), isDraft: !!pr.isDraft, approvedByMe, repo: r, number: pr.number, title: pr.title, url: pr.url,
+        author: (pr.author && pr.author.login) || '', bot: !!pr.author && pr.author.__typename === 'Bot',
+        reviewDecision: pr.reviewDecision || '', mine,
+        // Per-check summary when GitHub gave us the checks; the rollup only as a fallback (it says FAILURE while a rerun is still going).
+        ...(rollup && rollup.contexts && rollup.contexts.nodes && rollup.contexts.nodes.length ? checkSummary(rollup.contexts.nodes) : { checks: rollupState(rollup && rollup.state), failed: 0 }),
+        running: runningWorkflows(rollup && rollup.contexts && rollup.contexts.nodes),
+        mergeable: pr.mergeable || 'UNKNOWN', mergeState: pr.mergeStateStatus || '',
+        requested, createdAt: pr.createdAt || '', approvedBy, changesBy,
+        headRef: pr.headRefName || '', headSha: pr.headRefOid || '', baseRef: pr.baseRefName || '', isCrossRepository: !!pr.isCrossRepository,
+        commitCount: (pr.commits && pr.commits.totalCount) || 0,
       });
-      // Every alias null + GraphQL errors = the query itself was rejected; say why instead of "couldn't reach".
-      const gqlErr = !prs.length && failed.length === valid.length && json.errors && json.errors[0] && json.errors[0].message;
-      finish(gqlErr ? { prs, failed, error: 'GitHub: ' + String(gqlErr).slice(0, 200) } : { prs, extra, failed });
-    });
-    try { proc.stdin.write(query); proc.stdin.end(); } catch {}
-  });
+    }
+  }
+  return { prs, extra, failed: res.failed, error: res.error, errorCode: res.errorCode };
 }
 
 // Second GraphQL call: how many commits each PR branch trails its base by.
@@ -3371,7 +3332,9 @@ let prPolling = null, prPollAgain = false, prExtra = []; // prExtra: drafts and 
 function pollPRs() {
   if (prPolling) { prPollAgain = true; return prPolling; }
   return prPolling = (async () => {
-    try { do { prPollAgain = false; await pollPRsOnce(); } while (prPollAgain); } finally { prPolling = null; }
+    try { do { prPollAgain = false; await pollPRsOnce(); } while (prPollAgain); }
+    catch (e) { flog('PR check crashed: ' + (e.stack || e)); send({ type: 'prList', prs: null, error: e.message || String(e), errorCode: null }); }
+    finally { prPolling = null; }
   })();
 }
 async function pollPRsOnce() {
@@ -3384,15 +3347,15 @@ async function pollPRsOnce() {
   if (res.error && /rate limit/i.test(res.error)) { const p = gqlAllow('any', await gqlBudget(true)).pausedUntil; if (p) res.error = gqlPausedText(p); }
   const failedRepos = res.failed || [];
   const validCount = cfg.repos.filter(r => PR_REPO_RE.test(r)).length;
-  if (res.prs.length === 0 && (res.error || failedRepos.length >= validCount)) {
+  if (res.prs.length === 0 && failedRepos.length >= validCount) {
     // Total failure — keep last known list in renderer, don't notify.
     const emsg = res.error || ('Couldn\'t reach: ' + failedRepos.join(', '));
-    if (!prGhErrorLogged) { console.log('[Overlord] PR poll failed:', emsg); prGhErrorLogged = true; }
+    if (!prGhErrorLogged) { flog('PR check failed: ' + emsg); prGhErrorLogged = true; }
     send({ type: 'prList', prs: null, error: emsg, errorCode: res.errorCode || null });
     return;
   }
   if (failedRepos.length && !prGhErrorLogged) {
-    console.log('[Overlord] PR poll: some repos failed:', failedRepos.join(', '));
+    flog(`PR check: couldn't load ${failedRepos.join(', ')}: ${res.error || 'no reason given'}`);
     prGhErrorLogged = true;
   }
   if (!failedRepos.length) prGhErrorLogged = false;
@@ -3421,18 +3384,21 @@ async function pollPRsOnce() {
     if (p.reviewDecision === 'APPROVED' && prev !== 'APPROVED') notifyPrDecision(p, 'approved');
     else if (p.reviewDecision === 'CHANGES_REQUESTED' && prev !== 'CHANGES_REQUESTED') notifyPrDecision(p, 'changes');
   }
-  settings.prDecisions = {};
+  // A repo that failed to load keeps what we knew of its PRs: they aren't closed, just not seen this time.
+  const unloaded = k => !currentKeys.includes(k) && failedRepos.some(r => k.startsWith(r + '#'));
+  settings.prDecisions = Object.fromEntries(Object.entries(prevDecisions).filter(([k]) => unloaded(k)));
   for (const p of prs) settings.prDecisions[p.key] = p.reviewDecision;
-  settings.prSeen = currentKeys;
+  settings.prSeen = [...currentKeys, ...seen.filter(unloaded)];
   // Drop mutes for PRs that are no longer open (merged/closed) — keeps the list tidy.
-  settings.prMuted = (settings.prMuted || []).filter(k => currentKeys.includes(k));
-  settings.prArchived = (settings.prArchived || []).filter(k => currentKeys.includes(k));
+  settings.prMuted = (settings.prMuted || []).filter(k => currentKeys.includes(k) || unloaded(k));
+  settings.prArchived = (settings.prArchived || []).filter(k => currentKeys.includes(k) || unloaded(k));
   prSeenSeeded = true;
-  settings.prCache = { prs, failedRepos };
+  const failedWhy = res.error || null;
+  settings.prCache = { prs, failedRepos, failedWhy };
   prExtra = res.extra || [];
   saveState();
   // Show the list now; "commits behind" and the checks ETA take a call per PR, so they follow.
-  send({ type: 'prList', prs, extraPrs: res.extra || [], error: null, failedRepos });
+  send({ type: 'prList', prs, extraPrs: res.extra || [], error: null, failedRepos, failedWhy });
   const behind = await fetchBehind(prs);
   prs.forEach(p => { p.behindBy = behind[p.key] ?? null; });
   for (const p of prs) {
@@ -3441,7 +3407,7 @@ async function pollPRsOnce() {
   }
   runAutoMerge(prs, failedRepos); // before the stamp: the row shows the phase this poll just started
   applyPrFlags(prs); // a mute/archive clicked while we awaited must not be reverted
-  send({ type: 'prList', prs, extraPrs: res.extra || [], error: null, failedRepos });
+  send({ type: 'prList', prs, extraPrs: res.extra || [], error: null, failedRepos, failedWhy });
 }
 
 function notifyNewPR(pr) {
@@ -3563,7 +3529,7 @@ function sanitizeWorkflows(list) {
   }, []);
 }
 
-// One GraphQL call via stdin (no shell quoting of the query). Resolves { data } or { error, errorCode }.
+// One GraphQL call via stdin (no shell quoting of the query). Resolves { data, errors? } (errors: a partial answer) or { error, errorCode }.
 async function ghGraphql(query, timeout = 30000) {
   const paused = gqlAllow('other', await gqlBudget()).pausedUntil; // release board, sign ping: stop only at the floor
   if (paused) return { error: gqlPausedText(paused), errorCode: 'ratelimit' };
@@ -3581,7 +3547,7 @@ function ghGraphqlRaw(query, timeout) {
     proc.stdout.on('data', d => out += d);
     proc.stderr.on('data', d => errbuf += d);
     proc.on('close', () => {
-      try { const j = JSON.parse(out); if (j.data) return finish({ data: j.data }); } catch {}
+      try { const j = JSON.parse(out); if (j.data) return finish({ data: j.data, errors: j.errors }); } catch {}
       const e = { message: (errbuf || out || 'gh graphql failed').trim().slice(0, 200) };
       finish({ error: ghErr(e), errorCode: ghErrCode(e) });
     });

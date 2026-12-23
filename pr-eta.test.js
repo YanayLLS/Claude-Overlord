@@ -42,14 +42,6 @@ test('etaWords: countdown for stable workflows, elapsed + usual range for errati
   assert.strictEqual(etaWords({ stable: false, startedAt: now - 38 * M, eta: 0, lo: 7 * M, hi: 23 * M }, now), '38 min in · usually 7–23 min');
 });
 
-test('main.js PR query has balanced braces (GitHub rejects the whole query otherwise)', () => {
-  const src = require('fs').readFileSync(__dirname + '/main.js', 'utf8');
-  const m = src.match(/return `r\$\{i\}: repository[\s\S]*?`;/);
-  assert.ok(m, 'query template not found');
-  const q = m[0].replace(/`\s*\n\s*\+\s*`/g, '');
-  assert.strictEqual((q.match(/\{/g) || []).length, (q.match(/\}/g) || []).length);
-});
-
 test('checkSummary: running checks make the PR pending even when the rollup says FAILURE', () => {
   const cr = (name, status, conclusion, startedAt) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt });
   // PR 910: a cancelled bdd superseded by a rerun, a stale failed gate, shards still running.
