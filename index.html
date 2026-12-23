@@ -119,10 +119,11 @@ html,body { width:100%; height:100%; background:var(--bg); color:var(--text); ov
 .act-wf button:hover { color:#f38ba8; }
 #pr-dropdown, #actions-dropdown { position:fixed; z-index:50; background:var(--bg2,#1e1e2e); border:1px solid var(--border); border-radius:8px; min-width:280px; max-width:440px; max-height:60vh; overflow:auto; box-shadow:0 8px 24px rgba(0,0,0,.4); }
 .pr-group-header { display:flex; justify-content:space-between; align-items:center; padding:6px 12px; cursor:pointer; font-size:11px; font-weight:600; color:var(--text); background:var(--bg3); border-bottom:1px solid var(--border); user-select:none; }
-.pr-group-header.pr-group-muted { opacity:.55; }
+.pr-group-header.pr-group-muted .pr-gtoggle { color:var(--subtext); } /* not opacity: the band covers the rows scrolling under it */
 .pr-ghead-right { display:flex; align-items:center; gap:8px; }
-.pr-repo-mute { display:none; background:none; border:none; cursor:pointer; font-size:12px; padding:0; line-height:1; }
-.pr-group-header:hover .pr-repo-mute { display:inline; }
+.pr-repo-mute { opacity:0; background:none; border:none; cursor:pointer; font-size:12px; width:22px; height:22px; margin:-3px 0; padding:0; line-height:1; border-radius:var(--r-sm); }
+.pr-group-header:hover .pr-repo-mute, .pr-group-header:has(:focus-visible) .pr-repo-mute { opacity:1; }
+.pr-repo-mute:hover { background:var(--hover-strong); }
 .pr-group-header:hover { background:var(--bg2,#1e1e2e); }
 .pr-group-header .pr-count { color:var(--dim); font-weight:400; }
 .pr-row { position:relative; padding:8px 12px 8px 20px; cursor:pointer; border-bottom:1px solid var(--border); font-size:12px; }
@@ -169,7 +170,8 @@ html,body { width:100%; height:100%; background:var(--bg); color:var(--text); ov
 .pr-holds { display:flex; flex-direction:column; gap:4px; padding:6px 10px 2px; }
 .pr-hold { display:flex; align-items:center; gap:8px; min-height:34px; padding:4px 6px 4px 10px; border-radius:var(--r); font-size:12px; background:color-mix(in srgb, var(--yellow) 9%, transparent); border:1px solid color-mix(in srgb, var(--yellow) 22%, transparent); }
 .pr-pause { display:inline-flex; color:var(--yellow); flex-shrink:0; }
-.pr-hold b { font-weight:600; white-space:nowrap; }
+.pr-hold b { font-weight:600; white-space:nowrap; min-width:0; max-width:55%; overflow:hidden; text-overflow:ellipsis; }
+.pr-hold .pr-hold-br { flex:none; max-width:none; margin-left:-4px; } /* a long repo name never cuts off which branch is held */
 .pr-hold .pr-hold-sub { color:var(--subtext); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
 .pr-hold select, .pr-hold input { height:26px; padding:0 8px; font:inherit; font-size:12px; color:var(--text); background:var(--bg2); border:1px solid var(--border-hi); border-radius:var(--r-sm); outline:none; }
 .pr-hold select:focus, .pr-hold input:focus { border-color:color-mix(in srgb, var(--yellow) 60%, transparent); }
@@ -6855,7 +6857,7 @@ const PR_RELEASE_BASE = /^(alpha|staging|master|main|production|prod(-.*)?)$/i; 
 const prInScope = (p, scope = prScope) => scope === 'dev' ? p.baseRef === 'dev' : scope === 'norel' ? !PR_RELEASE_BASE.test(p.baseRef || '') : true;
 function setPrScope(scope) {
   prScope = scope;
-  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  prRebuild();
   api.send({ type: 'saveSettings', settings: { prScope } });
 }
 // "To act on" (default): yours + others' not yet approved. "All open" adds drafts and others' approved PRs
@@ -6864,7 +6866,7 @@ let prShowAll = false;
 const prMenuList = () => prShowAll ? prState.prs.concat(prState.extra || []) : prState.prs;
 function setPrShowAll(on) {
   prShowAll = on;
-  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  prRebuild();
   api.send({ type: 'saveSettings', settings: { prShowAll } });
 }
 let prCollapsed = new Set(['__archived__']); // archived stays out of sight until asked for
@@ -7046,16 +7048,27 @@ function prAuthorHtml(p) {
   return `<span class="pr-author" title="Opened by @${a}"><img src="https://github.com/${encodeURIComponent(p.author)}.png?size=32" alt="" loading="lazy" onerror="this.remove()">${a}</span>`;
 }
 
-function prGroupHeader(repo, count, muted) {
+// One group of the PR list: its band, then its rows. The section is what makes the sticky band leave with its own rows,
+// pushed out by the next one; bands sharing one parent all stick at the same spot, on top of each other.
+// key: what togglePrRepo folds; none = a group that doesn't fold.
+function prGroupHtml({ key, label, after = '', count, right = '', cls = '', attrs = '', rows }) {
+  const open = !key || !prCollapsed.has(key);
+  const name = key
+    ? `<button class="pr-gtoggle" data-band="fold:${escapeHtml(key)}" aria-expanded="${open}"><span aria-hidden="true">${open ? '▾' : '▸'}</span><span class="pr-gname" data-tip-overflow>${label}</span>${after}</button>`
+    : `<span class="pr-gtoggle"><span class="pr-gname">${label}</span></span>`;
+  // the button's click bubbles to the band, which folds on a click anywhere
+  return `<section class="pr-group"><div class="pr-group-header dt-group${cls}"${key ? ` onclick="event.stopPropagation();togglePrRepo('${key.replace(/'/g, "\\'")}')"` : ''}${attrs}>`
+    + `${name}<span class="pr-ghead-right">${right}<span class="pr-count">${count}</span></span></div>${open ? rows() : ''}</section>`;
+}
+
+function prRepoGroupHtml(repo, count, muted, rows) {
   const r = repo.replace(/'/g, "\\'");
-  const collapsed = prCollapsed.has(repo);
   const muteBtn = muted
-    ? `<button class="pr-repo-mute" title="Un-mute repo" onclick="event.stopPropagation();unmuteRepo('${r}')">🔔</button>`
-    : `<button class="pr-repo-mute" title="Mute repo — no red/notify for its PRs" onclick="event.stopPropagation();muteRepo('${r}')">🔕</button>`;
+    ? `<button class="pr-repo-mute" data-band="mute:${escapeHtml(repo)}" title="Unmute repo" aria-label="Unmute ${escapeHtml(repo)}" onclick="event.stopPropagation();unmuteRepo('${r}')">🔔</button>`
+    : `<button class="pr-repo-mute" data-band="mute:${escapeHtml(repo)}" title="Mute repo. Its PRs won't turn red or notify you." aria-label="Mute ${escapeHtml(repo)}" onclick="event.stopPropagation();muteRepo('${r}')">🔕</button>`;
   const held = prHolds().find(h => h.repo.toLowerCase() === repo.toLowerCase());
-  return `<div class="pr-group-header dt-group${muted ? ' pr-group-muted' : ''}" onclick="event.stopPropagation();togglePrRepo('${r}')" oncontextmenu="prRepoCtx(event,'${r}')">`
-    + `<span>${collapsed ? '▸' : '▾'} ${escapeHtml(repo)}${held ? ` <span title="${escapeHtml(held.branch)} on hold by ${held.mine ? 'you' : '@' + escapeHtml(held.by)}">${prPauseIc(11)}</span>` : ''}</span>`
-    + `<span class="pr-ghead-right">${muteBtn}<span class="pr-count">${count}</span></span></div>`;
+  return prGroupHtml({ key: repo, count, rows, right: muteBtn, cls: muted ? ' pr-group-muted' : '', attrs: ` oncontextmenu="prRepoCtx(event,'${r}')"`,
+    label: escapeHtml(repo), after: `${muted ? '<span role="img" aria-label="Muted" title="Muted">🔕</span>' : ''}${held ? `<span title="${escapeHtml(held.branch)} on hold by ${held.mine ? 'you' : '@' + escapeHtml(held.by)}">${prPauseIc(11)}</span>` : ''}` });
 }
 
 function prGroupByRepo(list) {
@@ -7068,7 +7081,7 @@ function prMutedRowHtml(p) {
   const u = p.url.replace(/'/g, "\\'");
   const k = p.key.replace(/'/g, "\\'");
   return `<div class="pr-row pr-muted" onclick="openPr('${u}')" oncontextmenu="prCtx(event,'${u}')">`
-    + `<div class="pr-actions"><button class="pr-approve pr-mute" title="Un-mute" onclick="event.stopPropagation();unmutePr('${k}')">🔔 Unmute</button>`
+    + `<div class="pr-actions"><button class="pr-approve pr-mute" title="Unmute" onclick="event.stopPropagation();unmutePr('${k}')">🔔 Unmute</button>`
     + `<button class="pr-approve pr-mute" title="Archive — hide from Overlord entirely" onclick="event.stopPropagation();archivePr('${k}')">📦</button></div>`
     + `<div>${escapeHtml(p.repo)} #${p.number} · ${escapeHtml(p.title)}</div>`
     + prBranchHtml(p)
@@ -7114,7 +7127,7 @@ function prHoldOn(p) { return prHolds().find(h => !h.mine && h.repo.toLowerCase(
 function prHoldsHtml() {
   const hs = prHolds();
   const hhmm = (iso) => new Date(iso).toTimeString().slice(0, 5);
-  let html = hs.map(h => `<div class="pr-hold">${prPauseIc()}<b>${escapeHtml(h.repo.split('/')[1])} · ${escapeHtml(h.branch)}</b>`
+  let html = hs.map(h => `<div class="pr-hold">${prPauseIc()}<b data-tip-overflow>${escapeHtml(h.repo.split('/')[1])}</b><b class="pr-hold-br">· ${escapeHtml(h.branch)}</b>`
     + `<span class="pr-hold-sub" title="Lifts when ${escapeHtml(h.title || h.sha.slice(0, 7))} deploys, or at ${hhmm(h.until)}">${h.mine ? 'you' : '@' + escapeHtml(h.by)}${h.note ? ' · ' + escapeHtml(h.note) : ''} · until ${escapeHtml(h.title || h.sha.slice(0, 7))} deploys</span>`
     + (h.mine ? `<button class="pr-hold-x" title="Lift: merges into ${escapeHtml(h.branch)} are fine again" onclick="event.stopPropagation();prHoldLift('${escapeHtml(h.id)}')">Lift</button>` : '') + '</div>').join('');
   if (prHoldForm) {
@@ -7125,7 +7138,7 @@ function prHoldsHtml() {
   }
   return html ? `<div class="pr-holds">${html}</div>` : '';
 }
-function prHoldRender() { const d = document.getElementById('pr-dropdown'); if (d && d.style.display === 'block') d.innerHTML = prDropdownHtml(); }
+function prHoldRender() { const d = document.getElementById('pr-dropdown'); if (d && d.style.display === 'block') prRebuild(); }
 function prHoldToggle() { prHoldForm = !prHoldForm; prHoldRender(); if (prHoldForm) document.getElementById('pr-hold-note')?.focus(); }
 function prHoldSubmit() {
   const [repo, branch] = document.getElementById('pr-hold-br').value.split('|');
@@ -7441,37 +7454,20 @@ function prDropdownHtml() {
   let html = head; // PR rows are two-line cards, no column header
   // Active repos
   for (const [repo, prs] of prGroupByRepo(active)) {
-    html += prGroupHeader(repo, prs.length, false);
-    if (prCollapsed.has(repo)) continue;
     // PRs that request my review float to the top of their repo group.
     const sorted = [...prs].sort((a, b) => prRank(a) - prRank(b));
-    html += sorted.map(p => prRowHtml(p, false)).join('');
+    html += prRepoGroupHtml(repo, prs.length, false, () => sorted.map(p => prRowHtml(p, false)).join(''));
   }
   // Muted repos (dimmed, no red)
   for (const [repo, prs] of prGroupByRepo(repoMuted)) {
-    html += prGroupHeader(repo, prs.length, true);
-    if (prCollapsed.has(repo)) continue;
-    html += prs.map(p => prRowHtml(p, true)).join('');
+    html += prRepoGroupHtml(repo, prs.length, true, () => prs.map(p => prRowHtml(p, true)).join(''));
   }
   // Snoozed PRs
-  if (snoozed.length) {
-    const collapsed = prCollapsed.has('__snoozed__');
-    html += `<div class="pr-group-header dt-group" onclick="event.stopPropagation();togglePrRepo('__snoozed__')">`
-      + `<span>${collapsed ? '▸' : '▾'} ⏰ Snoozed</span><span class="pr-count">${snoozed.length}</span></div>`;
-    if (!collapsed) html += snoozed.map(prSnoozedRowHtml).join('');
-  }
+  if (snoozed.length) html += prGroupHtml({ key: '__snoozed__', label: '⏰ Snoozed', count: snoozed.length, rows: () => snoozed.map(prSnoozedRowHtml).join('') });
   // Individually muted PRs
-  if (muted.length) {
-    const collapsed = prCollapsed.has('__muted__');
-    html += `<div class="pr-group-header dt-group" onclick="event.stopPropagation();togglePrRepo('__muted__')">`
-      + `<span>${collapsed ? '▸' : '▾'} 🔕 Muted</span><span class="pr-count">${muted.length}</span></div>`;
-    if (!collapsed) html += muted.map(prMutedRowHtml).join('');
-  }
+  if (muted.length) html += prGroupHtml({ key: '__muted__', label: '🔕 Muted', count: muted.length, rows: () => muted.map(prMutedRowHtml).join('') });
   // Archived PRs — hidden unless the 📦 header toggle is on; the only way back from archive
-  if (showArchived && archived.length) {
-    html += `<div class="pr-group-header dt-group"><span>📦 Archived</span><span class="pr-count">${archived.length}</span></div>`;
-    html += archived.map(prArchivedRowHtml).join('');
-  }
+  if (showArchived && archived.length) html += prGroupHtml({ label: '📦 Archived', count: archived.length, rows: () => archived.map(prArchivedRowHtml).join('') });
   if (prState.failedRepos && prState.failedRepos.length) {
     html += `<div class="pr-empty" style="color:#f38ba8">⚠ Couldn't reach: ${escapeHtml(prState.failedRepos.join(', ') + (prState.failedWhy ? ' (' + prState.failedWhy + ')' : ''))}</div>`;
   }
@@ -7485,7 +7481,7 @@ function refreshOpenDropdown(id, build, after) {
   const d = document.getElementById(id);
   if (!d || d.style.display !== 'block') return;
   if (d._pressed) { d._pending = () => refreshOpenDropdown(id, build, after); return; }
-  d.innerHTML = build();
+  keepBandFocus(d, () => { d.innerHTML = build(); });
   if (after) after();
 }
 for (const id of ['pr-dropdown', 'actions-dropdown']) document.getElementById(id).addEventListener('pointerdown', (e) => { e.currentTarget._pressed = true; });
@@ -7498,6 +7494,28 @@ for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener
     if (f) setTimeout(f); // after the click handler runs
   }
 });
+// A rebuild replaces the band button the keyboard is on (fold or mute): put the focus back on the same one.
+function prBandBtn(d, key) { return [...d.querySelectorAll('[data-band]')].find(b => b.dataset.band === key); }
+function keepBandFocus(d, rebuild) {
+  const inView = (el) => { const r = el.getBoundingClientRect(), box = d.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; };
+  const a = document.activeElement, key = a && d.contains(a) && a.dataset.band;
+  const follow = key && a.matches(':focus-visible') && inView(a), label = key && a.getAttribute('aria-label');
+  rebuild();
+  const b = key && prBandBtn(d, key);
+  if (!b) return;
+  b.focus({ preventScroll: true });
+  // Muted or unmuted by key (its label flipped): the repo moved in the list, go with it. A plain refresh never scrolls.
+  if (follow && b.getAttribute('aria-label') !== label) b.scrollIntoView({ block: 'nearest' });
+}
+function prRebuild() { const d = document.getElementById('pr-dropdown'); keepBandFocus(d, () => { d.innerHTML = prDropdownHtml(); }); }
+// The bands stick right under the title bar, whose height changes: its controls wrap in a narrow window.
+{
+  const d = document.getElementById('pr-dropdown');
+  let head = null;
+  const fit = () => { if (head && head.offsetHeight) d.style.setProperty('--pr-dhead-h', head.offsetHeight + 'px'); };
+  const ro = new ResizeObserver(fit);
+  new MutationObserver(() => { const h = d.querySelector('.pr-dhead'); if (h !== head) { ro.disconnect(); head = h; if (h) ro.observe(h); fit(); } }).observe(d, { childList: true });
+}
 function togglePrDropdown(e) {
   if (e) e.stopPropagation();
   const d = document.getElementById('pr-dropdown');
@@ -7517,7 +7535,11 @@ function togglePrDropdown(e) {
 
 function togglePrRepo(repo) {
   if (prCollapsed.has(repo)) prCollapsed.delete(repo); else prCollapsed.add(repo);
-  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  const d = document.getElementById('pr-dropdown');
+  prRebuild();
+  // Folded from its stuck band, deep in its rows: bring the band back into view instead of landing in some later repo.
+  const btn = prBandBtn(d, 'fold:' + repo), sec = btn && btn.closest('.pr-group');
+  if (sec) d.scrollTop = Math.min(d.scrollTop, sec.offsetTop - d.querySelector('.pr-dhead').offsetHeight - 4); // 4: the gap a stuck band keeps (theme.css)
   api.send({ type: 'saveSettings', settings: { prCollapsed: [...prCollapsed] } });
 }
 
@@ -7549,6 +7571,7 @@ function prOptimistic(url, action) {
 // Acts on the row last clicked in the PR menu, so any action gets it without passing the row around.
 let prClickedRow = null;
 document.getElementById('pr-dropdown').addEventListener('pointerdown', e => { prClickedRow = { el: e.target.closest('.pr-row, .pr-group-header'), at: Date.now() }; }, true);
+document.getElementById('pr-dropdown').addEventListener('keydown', () => { prClickedRow = null; }, true); // a key acts on the focused button, not on the row clicked before it
 function prAnimateOut(label, color) {
   const el = prClickedRow && Date.now() - prClickedRow.at < 30000 && prClickedRow.el;
   prClickedRow = null;
@@ -7617,13 +7640,13 @@ var prAutoNoMerge = false;
 function setPrAutoNoMerge(on) {
   prAutoNoMerge = on;
   for (const p of prState.prs || []) if (p.autoMerge && ['green', 'merging', 'review', 'held', 'updating'].includes(p.autoPhase)) p.autoPhase = null; // re-derived next poll
-  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  prRebuild();
   api.send({ type: 'saveSettings', settings: { prAutoNoMerge: on } });
 }
 function setPrAutoAlways(on) {
   prAutoAlways = on;
   if (on) prAutoMergeAll(); // rows flip now, not on the next poll
-  document.getElementById('pr-dropdown').innerHTML = prDropdownHtml();
+  prRebuild();
   api.send({ type: 'saveSettings', settings: { prAutoMergeAlways: on } });
 }
 function prAutoMergeAll() {

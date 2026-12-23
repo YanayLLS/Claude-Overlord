@@ -518,7 +518,11 @@ body.pr-open #pr-fire .pr-fire-cta { display: none; }
 .dt-row :is(.pr-actions, .act-copy) { background: var(--pop); }
 /* Repo band: framed across the table, so each repo reads as its own section */
 :is(#pr-dropdown, #actions-dropdown) .dt-group, :is(#pr-dropdown, #actions-dropdown) .dt-group:hover { margin: 6px 6px 2px; padding: 3px 10px; border: 1px solid var(--border); border-radius: var(--r);
-  background: var(--hover-strong); box-shadow: inset 3px 0 0 var(--accent); font-size: 11.5px; color: var(--text); }
+  background: linear-gradient(var(--hover-strong), var(--hover-strong)), var(--pop); /* solid: rows scroll under it */ box-shadow: inset 3px 0 0 var(--accent); font-size: 11.5px; color: var(--text); }
+#pr-dropdown .pr-group-header.dt-group { box-shadow: inset 3px 0 0 var(--stripe, var(--accent)), 0 -4px 0 2px var(--pop); } /* and nothing shows in the gap above it */
+#pr-dropdown .pr-group-header[onclick]:hover { border-color: var(--dim); }
+#pr-dropdown .pr-group-muted { --stripe: var(--border-hi); }
+html[data-theme="light"] .pr-group-header .pr-pause { color: #a16207; } /* the theme's yellow is under 3:1 here */
 :is(#pr-dropdown, #actions-dropdown) .dt-head + .dt-group { margin-top: 2px; }
 /* PR-only cells */
 .dt-row .pr-ci { width: 12px; height: 12px; margin-top: 0; }
@@ -531,9 +535,17 @@ body.pr-open #pr-fire .pr-fire-cta { display: none; }
 .dt-row .act-err { grid-column: 4 / -1; color: var(--peach); }
 #pr-dropdown .pr-dhead { padding: 8px 14px; font-size: 12px; font-weight: 600; color: var(--text); background: var(--pop); border-bottom: 1px solid var(--border); }
 .pr-group-header { padding: 12px 14px 4px; background: var(--pop); border-bottom: none; font-size: 11px; font-weight: 600; color: var(--subtext);
-  position: sticky; top: 33px; z-index: 1; }
+  position: sticky; top: calc(var(--pr-dhead-h) + 4px); z-index: 1; gap: 10px; }
+#pr-dropdown { --pr-dhead-h: 39px; /* index.html keeps it at the title bar's real height */ scroll-padding: calc(var(--pr-dhead-h) + 34px) 0 12px; } /* a focused row lands below the title and the band */
+#pr-dropdown .pr-dhead { box-sizing: border-box; min-height: 39px; flex-wrap: wrap; row-gap: 6px; white-space: nowrap; z-index: 2; box-shadow: 0 4px 0 var(--pop); /* the gap above a stuck band */ }
+#pr-dropdown .pr-dhead-btns { margin-left: auto; }
+.pr-gtoggle { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+button.pr-gtoggle { cursor: pointer; }
+.pr-gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-group-header:not([onclick]) { cursor: default; }
+:is(button.pr-gtoggle, .pr-repo-mute):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .pr-group-header:hover { background: var(--pop); color: var(--text); }
-.pr-group-header .pr-count { font-weight: 400; color: var(--dim); }
+.pr-group-header .pr-count { font-weight: 400; color: var(--subtext); }
 .pr-row { margin: 0 6px; padding: 8px 10px; border-bottom: none; border-left: none !important; border-radius: var(--r); font-size: 12.5px; }
 .pr-row:hover { background: var(--hover-strong); }
 .pr-row > .pr-actions + div { font-weight: 500; line-height: 1.35; }
