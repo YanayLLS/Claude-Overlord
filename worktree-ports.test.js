@@ -1,7 +1,23 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { pickBasePort, ownedElsewhere } = require('./worktree-ports');
+const { pickBasePort, heldPorts, keepsPort, ownedElsewhere } = require('./worktree-ports');
+
+test('a repo with nothing to run holds no port, and a worktree does not block itself', () => {
+  const wts = [{ path: 'a', repo: 'web', port: 5170 }, { path: 'b', repo: 'schemas', port: 5250 }, { path: 'c', repo: 'web', port: 5280 }, { path: 'd', repo: 'web', port: null }];
+  const runs = (w) => w.repo !== 'schemas';
+  assert.deepStrictEqual([...heldPorts(wts, runs)], [5170, 5280]);
+  assert.deepStrictEqual([...heldPorts(wts, runs, 'c')], [5170]);
+});
+
+test('a worktree keeps its port only when it has one, sign-in accepts it and no other worktree holds it', () => {
+  const at = (port, used = []) => keepsPort(port, { base: 5170, step: 10, used: new Set(used) });
+  assert.strictEqual(at(5170), true);
+  assert.strictEqual(at(5260), true);
+  assert.strictEqual(at(5270), false);
+  assert.strictEqual(at(5250, [5250]), false);
+  assert.strictEqual(at(null), false);
+});
 
 test('a new worktree skips ports other worktrees hold and ports something already listens on', () => {
   assert.strictEqual(pickBasePort({ base: 5170, step: 10, used: new Set([5180]), listening: new Set([5170]) }), 5190);

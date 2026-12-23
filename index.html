@@ -3729,7 +3729,7 @@ function render() {
     // When the proxy is on and this server is up, prefer the clean hostname.
     const wtServerBadge = wtEntry && running
       ? `<div class="group-servers"><a class="server-badge running" onclick="event.stopPropagation();openLink('${escAttr(running.url)}')" title="Open ${escAttr(running.url)}">${(() => { const m = /^(?:https?:\/\/)?([^:/]+)(:\d+)?/.exec(running.url) || []; return m[2] ? `<span><span class="srv-host">${esc(m[1])}</span>${esc(m[2])}</span>` : esc(running.url.replace(/^https?:\/\//, '')); })()}<span class="server-menu-btn">&#x2197;</span></a></div>`
-      : (wtEntry && feature === null && wtEntry.status !== 'failed' && wtEntry.status !== 'setup' ? `<a class="wt-port" onclick="event.stopPropagation();openLink('${escAttr(wtUrl)}')" title="Open ${escAttr(wtUrl)}">:${wtEntry.port} &#x2197;</a>` : '');
+      : (wtEntry && wtEntry.port && feature === null && wtEntry.status !== 'failed' && wtEntry.status !== 'setup' ? `<a class="wt-port" onclick="event.stopPropagation();openLink('${escAttr(wtUrl)}')" title="Open ${escAttr(wtUrl)}">:${wtEntry.port} &#x2197;</a>` : '');
     // Inside a feature its header already says "✓ in dev" once every repo is: a repo repeats its state only when it isn't.
     const safe = wtStat.get(cwd);
     const safeChip = solo ? featureSafeChip(solo) : !wtEntry || (feature !== null && safe && safe.level === 'merged') ? '' : wtSafeChip(safe, wtEntry.base || 'dev', cwd);

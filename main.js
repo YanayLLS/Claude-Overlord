@@ -5068,11 +5068,15 @@ function findWorktree(p) { return (settings.worktrees || []).find(w => w.path ==
 // (even in different repos of the same feature) never share a port. portStep (default 10)
 // leaves room for a repo's secondary ports (BFF, client) as PORT+1, PORT+2.
 // A port something already listens on is skipped too: a removed worktree's server can outlive its settings entry.
-async function nextBasePort(repo) {
+// A repo with no dev command gets none (null); startDevServer gives it one if it is ever started.
+const hasDevCommand = (w) => { const c = projectConfig(w.repo); return !!((c && c.devCommand) || wt.detectDevCommand(w.repo).devCommand); };
+function portSlots(repo, exceptPath) {
   const cfg = projectConfig(repo) || {};
-  const base = Number(cfg.basePort) || 5170;
-  const step = Number(cfg.portStep) || 10;
-  const used = new Set((settings.worktrees || []).filter(w => w.port).map(w => w.port));
+  return { base: Number(cfg.basePort) || 5170, step: Number(cfg.portStep) || 10, used: wtPorts.heldPorts(settings.worktrees || [], hasDevCommand, exceptPath) };
+}
+async function nextBasePort(repo, exceptPath) {
+  if (!hasDevCommand({ repo })) return null;
+  const { base, step, used } = portSlots(repo, exceptPath);
   const listening = new Set();
   for (let port = base; port < base + 100 * step; port += step) {
     if (used.has(port)) continue;
@@ -5491,7 +5495,27 @@ function featureEnvFor(entry) {
   return featureEnvLib.featureEnv({ entry, worktrees: settings.worktrees || [], running: serverUrl, reads: (_repo, name) => scriptsRead(entry.path, name), base: process.env });
 }
 
+// Before a start: a worktree with no port, one another worktree holds, or one sign-in rejects moves to a free port that works.
+async function settlePort(entry) {
+  const slots = portSlots(entry.repo, entry.path);
+  if (wtPorts.keepsPort(entry.port, slots)) return;
+  const port = await nextBasePort(entry.repo, entry.path);
+  if (!port || (entry.port && !slots.used.has(entry.port) && !wtPorts.canSignIn(port, slots))) return; // nothing better free: stay
+  flog(`Port for ${entry.branch}/${path.basename(entry.repo)}: ${entry.port} -> ${port}`);
+  entry.port = port; saveState(); send({ type: 'settings', settings: publicSettings() });
+}
+
+// One start at a time and in call order: two never settle on the same port, and a front-end sees the backend started before it.
+let startQueue = Promise.resolve();
 function startDevServer(p) {
+  startQueue = startQueue.then(async () => {
+    const entry = findWorktree(p);
+    if (entry && !devServers.has(p)) await settlePort(entry);
+    startDevServerNow(p);
+  }).catch(e => { flog('Dev server start failed:', e); send({ type: 'toast', text: 'Failed to start server: ' + e.message }); });
+}
+
+function startDevServerNow(p) {
   const entry = findWorktree(p);
   if (!entry) return;
   let cfg = projectConfig(entry.repo);
@@ -5704,8 +5728,7 @@ function handleIpc(msg) {
     case 'startFeatureServers': { // backends first, so the front-ends after them get wired to them
       const members = (settings.worktrees || []).filter(w => w.feature === msg.feature && !devServers.has(w.path) && !externalServers.has(w.path));
       // A repo with nothing to run (e.g. a schema repo) is skipped, not an error for the whole batch.
-      const hasCmd = w => { const c = projectConfig(w.repo); return !!((c && c.devCommand) || wt.detectDevCommand(w.repo).devCommand); };
-      const runnable = members.filter(hasCmd), skipped = members.filter(w => !hasCmd(w));
+      const runnable = members.filter(hasDevCommand), skipped = members.filter(w => !hasDevCommand(w));
       for (const w of featureEnvLib.startOrder(runnable)) startDevServer(w.path);
       if (skipped.length) send({ type: 'toast', text: `No dev command, skipped: ${skipped.map(w => path.basename(w.repo)).join(', ')}` });
       break;
